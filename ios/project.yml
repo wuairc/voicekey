@@ -15,8 +15,8 @@ settings:
 packages:
   VoiceKeyCore:
     path: VoiceKeyCore
-  Pinyin:
-    path: Pinyin
+  gboard_engine:
+    path: ../gboard_engine
 targets:
   VoiceKey:
     type: application
@@ -49,13 +49,22 @@ targets:
   Keyboard:
     type: app-extension
     platform: iOS
-    sources: [Keyboard, KeyboardV2, Shared]
+    sources:
+      - Keyboard
+      - KeyboardV2
+      - Shared
+      # 拼音词典与音节表：gboard_engine/tools/build_data.sh 生成，随键盘扩展打包
+      - path: ../gboard_engine/build/rime_ice_core.bin
+        buildPhase: resources
+      - path: ../gboard_engine/build/pinyin_table.tsv
+        buildPhase: resources
     entitlements:
       path: Keyboard/Keyboard.entitlements
       properties:
         keychain-access-groups: [8SQMR3NL7G.com.panic42.voicekey.shared]
     dependencies:
-      - package: Pinyin
+      - package: gboard_engine
+        product: GboardEngine
     info:
       path: Keyboard/Info.plist
       properties:
@@ -107,7 +116,7 @@ schemes:
     test:
       targets:
         - VoiceKeyTests
-        - package: Pinyin/PinyinTests
+        - package: gboard_engine/GboardEngineTests
   VoiceKeyUITests:
     build:
       targets:

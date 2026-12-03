@@ -157,23 +157,17 @@ struct Config: Codable, Equatable {
 struct TypingPrefs: Codable, Equatable {
     /// 组字中的拼音显示在输入框里（marked text，同系统键盘）；个别 App 显示异常时可关
     var inlinePinyin = true
-    /// 中文键盘用九宫格，否则 26 键全拼
-    var t9 = false
-    /// 26 键用双拼（与 t9 互斥）
+    /// 用小鹤双拼，否则全拼
     var shuangpin = false
-    /// 双拼方案
-    var shuangpinScheme = "flypy"
     /// 允许在键盘上切换的输入方式（至少一个）
     var useQwerty = true
     var useShuangpin = true
-    var useT9 = true
 
-    /// 已开启的输入方式，按 全拼 → 双拼 → 九键 的顺序
+    /// 已开启的输入方式，按 全拼 → 双拼 的顺序
     var enabledModes: [String] {
         var m: [String] = []
         if useQwerty { m.append("qwerty") }
         if useShuangpin { m.append("shuangpin") }
-        if useT9 { m.append("t9") }
         return m
     }
     /// 26 键的 123 页用九宫格数字键盘（默认 10 键数字行，设置里可开）
@@ -184,10 +178,6 @@ struct TypingPrefs: Codable, Equatable {
     var metrics = false
     /// 按键震动（需允许完全访问）
     var haptics = true
-    /// 九宫格功能键布局（数字与左侧标点列固定）
-    var t9Layout = T9Layout()
-    /// 26 键功能键布局（字母固定）
-    var qwerty = QwertyLayout()
     /// 键盘顶栏按钮顺序（Toolbar.all 的排列）
     var toolbar = Toolbar.all
     /// 偏好结构版本，用于一次性迁移默认值（新用户直接是当前版本，只有老配置缺字段时才会小于当前值）
@@ -204,19 +194,14 @@ struct TypingPrefs: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         inlinePinyin = try c.decodeIfPresent(Bool.self, forKey: .inlinePinyin) ?? true
-        t9 = try c.decodeIfPresent(Bool.self, forKey: .t9) ?? false
+        // 旧配置选了九宫格：现在只有 26 键，按全拼处理
         shuangpin = try c.decodeIfPresent(Bool.self, forKey: .shuangpin) ?? false
-        shuangpinScheme = try c.decodeIfPresent(String.self, forKey: .shuangpinScheme) ?? "flypy"
         useQwerty = try c.decodeIfPresent(Bool.self, forKey: .useQwerty) ?? true
         useShuangpin = try c.decodeIfPresent(Bool.self, forKey: .useShuangpin) ?? true
-        useT9 = try c.decodeIfPresent(Bool.self, forKey: .useT9) ?? true
         numGrid = try c.decodeIfPresent(Bool.self, forKey: .numGrid) ?? false
         correction = try c.decodeIfPresent(Bool.self, forKey: .correction) ?? true
-        if t9 { shuangpin = false }
         metrics = try c.decodeIfPresent(Bool.self, forKey: .metrics) ?? false
         haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
-        if let l = (try? c.decodeIfPresent(T9Layout.self, forKey: .t9Layout))??.migrated(), l.valid { t9Layout = l }
-        if let l = try? c.decodeIfPresent(QwertyLayout.self, forKey: .qwerty), l.valid { qwerty = l }
         if let t = try? c.decodeIfPresent([String].self, forKey: .toolbar) {
             // 允许删掉不用的按钮：只保留认识的 id，去重；旧配置（全量排列）照样有效
             var seen = Set<String>()
@@ -269,29 +254,6 @@ struct TypingPrefs: Codable, Equatable {
     }
 }
 
-/// 双拼方案（与 rime 的 vk_sp_<id> schema 对应）
-enum ShuangpinScheme: String, CaseIterable, Identifiable {
-    case flypy, zrm, mspy, abc, ziguang, jiajia, sogou
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .flypy: "小鹤"
-        case .zrm: "自然码"
-        case .mspy: "微软"
-        case .abc: "智能ABC"
-        case .ziguang: "紫光"
-        case .jiajia: "拼音加加"
-        case .sogou: "搜狗"
-        }
-    }
-
-    static func named(_ id: String) -> ShuangpinScheme {
-        ShuangpinScheme(rawValue: id) ?? .flypy
-    }
-}
-
 /// 键盘顶栏：status（状态文字）占满中间，排在它前面的按钮靠左、后面的靠右。
 /// mic 在打字时是麦克风、语音时是「返回打字」
 enum Toolbar {
@@ -307,206 +269,6 @@ enum Toolbar {
         case "clip": "剪贴板"
         case "recent": "最近上屏"
         case "gear": "打开 VoiceKey"
-        default: id
-        }
-    }
-}
-
-/// 九宫格 5 列 × 4 行：左列前三行为标点/拼音列表，中间 3×3 为数字，都固定。
-/// 8 个功能键分在两处，尺寸随数量弹性分配（拼音不用 0，数字在 123 页）：
-/// - 右列（right，1–4 个）：占前三行，extend 时延伸到底行共四行；键数不超过行数时每键至少一行、多出的行给回车
-///   （不在右列则均分），键比行多时均分
-/// - 底行（bottom）：extend 时剩 4 列，否则 5 列。最左的键与标点列同宽、最右的键（不延伸时）与右列同宽；
-///   中间区域紧挨空格左右的键缩为 0.75 列；空格占满剩余（至少一列）
-/// 「回车」随输入框显示 换行 / 发送 / 搜索；「换行」插入 \n（效果取决于宿主，会把 \n 当发送的输入框里同样会发送）；「符」打开标点符号页。
-/// 默认 ⌫ / 换行 / 回车(两行，右列延伸到底) + 123 · 符(0.75) · 空格(1.5) · 中英(0.75)
-struct T9Layout: Codable, Equatable {
-    var right = ["back", "newline", "retype", "enter"]
-    var bottom = ["123", "sym", "space", "lang"]
-    var extend = true
-
-    static let keys = ["back", "newline", "retype", "enter", "123", "sym", "lang", "space"]
-    /// 九宫格左列空闲时的常用中文标点，5 个正好铺满一列；其余在「符」页
-    static let punct = ["，", "。", "？", "！", "、"]
-
-    /// 网格单位的位置与大小，可为小数（右列均分时）
-    struct Cell: Equatable {
-        var id: String
-        var c: Double, r: Double, cw: Double, rh: Double
-    }
-
-    var rows: Int { extend ? 4 : 3 }
-    var cols: Int { extend ? 4 : 5 }
-
-    /// 八个键各一次；右列 1–4 个且没有空格；底行有空格且空格至少一列
-    var valid: Bool {
-        (right + bottom).sorted() == Self.keys.sorted()
-            && (1...4).contains(right.count) && !right.contains("space")
-            && bottom.contains("space") && spaceWidth >= 1
-    }
-
-    /// 旧版布局没有「重输」：插在右列回车上方，右列满了放底行最右
-    func migrated() -> T9Layout {
-        guard !(right + bottom).contains("retype") else { return self }
-        var r = self
-        r.right.insert("retype", at: r.right.firstIndex(of: "enter") ?? r.right.count)
-        if r.valid { return r }
-        r = self
-        r.bottom.append("retype")
-        return r
-    }
-
-    var cells: [Cell] {
-        var out: [Cell] = []
-        let spare = Double(rows - right.count)
-        let enterAt = right.firstIndex(of: "enter")
-        var y = 0.0
-        for (i, id) in right.enumerated() {
-            let h = spare < 0 ? Double(rows) / Double(right.count)
-                : 1 + (enterAt == nil ? spare / Double(right.count) : i == enterAt ? spare : 0)
-            out.append(Cell(id: id, c: 4, r: y, cw: 1, rh: h))
-            y += h
-        }
-        var x = 0.0
-        let widths = bottomWidths
-        for (id, w) in zip(bottom, widths) {
-            out.append(Cell(id: id, c: x, r: 3, cw: w, rh: 1))
-            x += w
-        }
-        return out
-    }
-
-    /// 底行各键宽度（与 bottom 对应），空格为剩余宽度
-    var bottomWidths: [Double] {
-        let space = bottom.firstIndex(of: "space")
-        var widths = bottom.indices.map { i -> Double in
-            if i == space { return 0 }
-            if i == 0 || (!extend && i == bottom.count - 1) { return 1 }
-            if let space, abs(i - space) == 1 { return 0.75 }
-            return 1
-        }
-        if let space { widths[space] = Double(cols) - widths.reduce(0, +) }
-        return widths
-    }
-
-    var spaceWidth: Double { bottom.firstIndex(of: "space").map { bottomWidths[$0] } ?? 0 }
-
-    /// 把 id 挪到右列 / 底行的第 index 位（同区即重排）；结果不合法返回 nil
-    func moving(_ id: String, toRight: Bool, at index: Int) -> T9Layout? {
-        var next = self
-        next.right.removeAll { $0 == id }
-        next.bottom.removeAll { $0 == id }
-        if toRight {
-            next.right.insert(id, at: min(max(0, index), next.right.count))
-        } else {
-            next.bottom.insert(id, at: min(max(0, index), next.bottom.count))
-        }
-        return next.valid ? next : nil
-    }
-
-    /// 拖到网格位置 (x, y)（网格单位）松手后的布局；落在数字、标点上或放不下返回 nil。
-    /// 右列前三行：按高度插进右列；底行：按横向插进底行；
-    /// 右下角：右列的键拖进去则右列延伸到底，底行的键拖进去则底行占满五列
-    func dropping(_ id: String, x: Double, y: Double) -> T9Layout? {
-        let c = Int(x.rounded(.down)), r = Int(y.rounded(.down))
-        /// 插入位置：目标区里中点在手指之前的其他键个数
-        func index(_ zone: [String], _ before: (Cell) -> Bool) -> Int {
-            cells.filter { $0.id != id && zone.contains($0.id) && before($0) }.count
-        }
-        if c >= 4, r >= 3 {
-            let fromRight = right.contains(id)
-            var base = self
-            base.extend = fromRight
-            return base.moving(id, toRight: fromRight, at: fromRight ? right.count : bottom.count)
-        }
-        if c >= 4, r >= 0 { return moving(id, toRight: true, at: index(right) { $0.r + $0.rh / 2 < y }) }
-        if r >= 3, c >= 0 { return moving(id, toRight: false, at: index(bottom) { $0.c + $0.cw / 2 < x }) }
-        return nil
-    }
-
-    static func name(_ id: String) -> String {
-        switch id {
-        case "back": "⌫"
-        // 编辑页显示：这个键随输入框变成 换行 / 发送 / 搜索……
-        case "enter": "回车"
-        case "newline": "换行"
-        case "retype": "重输"
-        case "space": "空格"
-        case "lang": "中/英"
-        case "sym": "符"
-        default: id
-        }
-    }
-}
-
-/// 26 键功能键布局：字母固定，第三行右端一个键（side，默认 ⌫）与底行（bottom）的键可互换、重排，空格占满剩余。
-/// 宽度跟着键走（123 / 中英 / ⌫ 同 Shift 宽，回车最宽，标点一格），放到第三行右端的键都按 Shift 宽。
-/// 字母、数字、符号页共用；Home 键机型 🌐 紧跟 123
-struct QwertyLayout: Codable, Equatable {
-    var side = "back"
-    var bottom = ["123", "lang", "comma", "space", "period", "enter"]
-
-    static let keys = ["back", "123", "lang", "comma", "space", "period", "enter"]
-    /// 第三行 7 个字母居中占 1.5–8.5 格，右端键从这里起
-    static let sideX = 8.5
-
-    var valid: Bool { ([side] + bottom).sorted() == Self.keys.sorted() && side != "space" }
-
-    /// 编辑页与拖放用的近似宽度：一格 = 字母键宽 + 键距，整行 10 格
-    static func width(_ id: String) -> Double {
-        switch id {
-        case "comma", "period": 1
-        case "enter": 2.4
-        default: 1.25
-        }
-    }
-
-    struct Cell: Equatable {
-        var id: String
-        var x: Double, w: Double
-    }
-
-    var bottomCells: [Cell] {
-        let fixed = bottom.filter { $0 != "space" }.map(Self.width).reduce(0, +)
-        var x = 0.0
-        return bottom.map { id in
-            let w = id == "space" ? 10 - fixed : Self.width(id)
-            defer { x += w }
-            return Cell(id: id, x: x, w: w)
-        }
-    }
-
-    /// 拖到 (x 格, y 行) 松手后的布局：底行内按横向重排；第三行右端与底行之间互换（落在谁上换谁）；
-    /// 空格不能去第三行，落在字母上返回 nil
-    func dropping(_ id: String, x: Double, y: Double) -> QwertyLayout? {
-        var next = self
-        if y >= 3 {
-            if let from = bottom.firstIndex(of: id) {
-                next.bottom.remove(at: from)
-                next.bottom.insert(id, at: bottomCells.filter { $0.id != id && $0.x + $0.w / 2 < x }.count)
-            } else if id == side {
-                guard let target = (bottomCells.last { $0.x <= x } ?? bottomCells.first)?.id, target != "space",
-                      let i = bottom.firstIndex(of: target) else { return nil }
-                next.bottom[i] = id
-                next.side = target
-            } else { return nil }
-        } else if y >= 2, x >= Self.sideX {
-            guard id != side else { return self }
-            guard let i = bottom.firstIndex(of: id) else { return nil }
-            next.bottom[i] = side
-            next.side = id
-        } else { return nil }
-        return next.valid ? next : nil
-    }
-
-    static func name(_ id: String) -> String {
-        switch id {
-        case "back": "⌫"
-        case "enter": "回车"
-        case "space": "空格"
-        case "lang": "中/英"
-        case "comma": "，"
-        case "period": "。"
         default: id
         }
     }

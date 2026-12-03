@@ -1,0 +1,154 @@
+import XCTest
+@testable import GboardEngine
+
+/// `TypingSession`：逐键输入、选词、退格、分词、原样上屏
+final class TypingSessionTests: XCTestCase {
+    private func makeSession(_ mode: PinyinMode) throws -> TypingSession? {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let dict = root.appendingPathComponent("build/rime_ice_core.bin")
+        guard FileManager.default.fileExists(atPath: dict.path) else { return nil }
+        let table = root.appendingPathComponent("Sources/GboardEngine/Resources/pinyin_table.tsv")
+        var config = EngineConfig()
+        config.mode = mode
+        return TypingSession(engine: try PinyinEngine(dictionaryURL: dict, tableURL: table, config: config))
+    }
+
+    private func type(_ s: String, _ session: TypingSession) {
+        for c in s { session.type(TypedKey(c)) }
+    }
+
+    func testTypingThenSelectingFirstCandidateCommits() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        type("nihao", s)
+        XCTAssertTrue(s.isComposing)
+        XCTAssertEqual(s.candidates.first?.text, "你好")
+        // 原样字母固定在第 2 位，随时可取
+        XCTAssertEqual(s.candidates[1].kind, .raw)
+        XCTAssertEqual(s.candidates[1].text, "nihao")
+        XCTAssertEqual(s.select(0), "你好")
+        XCTAssertFalse(s.isComposing)
+        XCTAssertEqual(s.candidates, [])
+        // 越界的序号不选中
+        type("ni", s)
+        XCTAssertNil(s.select(99))
+        XCTAssertTrue(s.isComposing)
+    }
+
+    func testSelectingPrefixWordKeepsComposingTheRest() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        type("nihaoma", s)
+        let i = try XCTUnwrap(s.candidates.firstIndex { $0.text == "你好" && $0.kind == .prefix })
+        XCTAssertLessThan(s.candidates[i].covered, 7)
+        XCTAssertNil(s.select(i))
+        XCTAssertEqual(s.confirmed, "你好")
+        XCTAssertEqual(s.pendingSyllables, ["ma"])
+        XCTAssertTrue(["吗", "妈", "马", "嘛"].contains(s.candidates.first?.text ?? ""), "得到的是 \(s.candidates.first?.text ?? "nil")")
+        let rest = try XCTUnwrap(s.candidates.first?.text)
+        XCTAssertEqual(s.select(0), "你好" + rest)
+        XCTAssertFalse(s.isComposing)
+    }
+
+    func testSeparatorSplitsSegments() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        type("xi'an", s)
+        XCTAssertEqual(s.confirmed, "")
+        XCTAssertEqual(s.pendingSyllables, ["xi", "an"])
+        XCTAssertEqual(s.segments.map(\.count), [2, 2])
+        // 候选只是第一段的
+        let xi = try XCTUnwrap(s.candidates.first?.text)
+        XCTAssertEqual(s.candidates.first?.covered, 2)
+        XCTAssertNil(s.select(0))
+        XCTAssertEqual(s.confirmed, xi)
+        XCTAssertEqual(s.pendingSyllables, ["an"])
+        let an = try XCTUnwrap(s.candidates.first?.text)
+        XCTAssertEqual(s.select(0), xi + an)
+        XCTAssertFalse(s.isComposing)
+
+        // 原样上屏：已选定的字 + 剩下的字母，分词符去掉
+        type("xi'an", s)
+        XCTAssertNil(s.select(0))
+        XCTAssertEqual(s.confirmed, xi)
+        XCTAssertEqual(s.commitRaw(), xi + "an")
+        XCTAssertFalse(s.isComposing)
+
+        // 开头、连续的分词符不生效
+        type("'n''i", s)
+        XCTAssertEqual(s.segments.map(\.count), [1, 1])
+        XCTAssertEqual(s.commitRaw(), "ni")
+    }
+
+    func testBackspaceRemovesKeysThenRestoresSelectedWord() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        type("nihao", s)
+        XCTAssertTrue(s.deleteBackward())
+        XCTAssertEqual(s.pendingSyllables, ["ni", "ha"])
+        XCTAssertEqual(s.commitRaw(), "niha")
+        XCTAssertFalse(s.deleteBackward(), "没在组字时退格返回 false")
+
+        // 选了开头的词之后按键删光，再退格把这个词退回成按键
+        type("nihaoma", s)
+        let i = try XCTUnwrap(s.candidates.firstIndex { $0.kind == .prefix }, "没有只覆盖开头的候选")
+        let picked = s.candidates[i].text
+        let covered = s.candidates[i].covered
+        XCTAssertNil(s.select(i))
+        XCTAssertEqual(s.confirmed, picked)
+        XCTAssertEqual(s.keys.count, 7 - covered)
+        while !s.keys.isEmpty { XCTAssertTrue(s.deleteBackward()) }
+        XCTAssertEqual(s.confirmed, picked)
+        XCTAssertTrue(s.deleteBackward())
+        XCTAssertEqual(s.confirmed, "")
+        // 退回去的是这个词原来的按键，不是整段输入
+        XCTAssertEqual(s.keys.map(\.key), Array("nihaoma".prefix(covered)).map { $0 })
+
+        // 分词符前面的按键删掉后，末尾的分词符一起清掉
+        s.clear()
+        type("xi'an", s)
+        _ = s.deleteBackward()
+        XCTAssertEqual(s.commitRaw(), "xia")
+    }
+
+    func testCorrectionSwitch() throws {
+        let s = try XCTUnwrap(try makeSession(.flypy))
+        // 小鹤「提高」应为 tigc，故意按成邻键 v
+        type("tigv", s)
+        XCTAssertEqual(s.candidates.first?.text, "提高")
+        XCTAssertFalse(s.candidates[0].isLiteral)
+        s.clear()
+        s.correction = false
+        type("tigv", s)
+        XCTAssertTrue(s.candidates.allSatisfy(\.isLiteral))
+        XCTAssertTrue(s.candidates.contains { $0.kind == .raw && $0.text == "tigv" })
+        s.clear()
+        s.correction = true
+        type("tigv", s)
+        XCTAssertEqual(s.candidates.first?.text, "提高")
+    }
+
+    func testUnknownLetterGivesRawCandidate() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        type("v", s)
+        XCTAssertEqual(s.candidates.map(\.text), ["v"])
+        XCTAssertEqual(s.select(0), "v")
+        type("nihao", s)
+        XCTAssertEqual(s.candidates(from: 1, limit: 2).count, 2)
+        XCTAssertEqual(s.candidates(from: 1, limit: 0), [])
+        XCTAssertEqual(s.candidates(from: -1, limit: 2), [])
+    }
+
+    func testTapPointsReachTheSpatialModel() throws {
+        let s = try XCTUnwrap(try makeSession(.quanpin))
+        // 想按 n，手指落在 n 与 b 的交界处（hitKey 仍是 n）
+        let n = try XCTUnwrap(s.engine.layout.first { $0.label == "n" })
+        let b = try XCTUnwrap(s.engine.layout.first { $0.label == "b" })
+        XCTAssertEqual(n.frame.minY, b.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(n.frame.minX, b.frame.maxX, accuracy: 0.5)
+        let edge = CGPoint(x: n.frame.minX, y: n.frame.midY)
+        s.type(TypedKey("n", point: edge))
+        type("ihao", s)
+        XCTAssertTrue(s.candidates.contains { $0.text == "你好" })
+        let alts = s.engine.alternatives(for: TypedKey("n", point: edge))
+        XCTAssertTrue(alts.contains { $0.key == "n" })
+        XCTAssertTrue(alts.contains { $0.key == "b" })
+    }
+}

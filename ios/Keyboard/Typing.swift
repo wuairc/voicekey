@@ -1,192 +1,157 @@
+import GboardEngine
 import os
-import Pinyin
 import UIKit
 
-/// 键盘一出现就在后台加载引擎、预热当前方案，避开首键约 65ms 的加载；之后只在主线程使用
+/// 键盘一出现就在后台加载词典、预热当前输入方式，避开首键的加载；之后只在主线程使用
 enum PinyinLoader {
-    private static let queue = DispatchQueue(label: "do.j3.voicekey.pinyin", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "com.panic42.voicekey.pinyin", qos: .userInitiated)
     private static var engine: PinyinEngine?
-    private static var sessions: [PinyinLayout: PinyinSession] = [:]
-    /// 本进程加载引擎的耗时（毫秒），未加载为 nil
+    private static var sessions: [PinyinMode: TypingSession] = [:]
+    /// 本进程加载词典的耗时（毫秒），未加载为 nil
     private(set) static var loadMs: Double?
 
-    static func warm(_ layout: PinyinLayout) {
+    static func warm(_ mode: PinyinMode) {
         queue.async {
             suspended = false
-            _ = make(layout)
+            if let s = make(mode) { _ = s.candidates(from: 0, limit: 1) }
+            _ = engine?.decode(letters: "nihao")
         }
     }
 
-    /// 邻键纠错开关：改变后丢掉现有会话，下一次输入按新设置建会话
+    /// 邻键纠错开关：改变后现有组字按新设置重新出候选
     static func setCorrection(_ on: Bool) {
         queue.async {
             guard desiredCorrection != on else { return }
             desiredCorrection = on
-            sessions.removeAll()
             engine?.correction = on
+            sessions.values.forEach { $0.refresh() }
         }
     }
 
     private static var desiredCorrection = true
 
     /// 暂停后到下次 warm 之前拒绝新建引擎：收起键盘时 suspend 之后的同步访问
-    /// （syncMarked / render 都会问 composer）否则会立刻把引擎重新初始化、重新打开 leveldb
+    /// （syncMarked / render 都会问 composer）否则会立刻把词典重新加载回来
     private static var suspended = false
 
-    /// 键盘收起时释放 Rime（关闭 leveldb 用户词典，避免扩展被挂起时还持有文件锁）
+    /// 键盘收起时释放词典（键盘扩展的内存上限很低，留着占内存）
     static func suspend() {
         queue.async {
             suspended = true
             sessions.removeAll()
             engine = nil
-            PinyinEngine.shutdown()
         }
     }
 
     /// 主线程取会话；后台还没加载完就等它
-    static func session(_ layout: PinyinLayout) -> PinyinSession? {
-        queue.sync { make(layout) }
+    static func session(_ mode: PinyinMode) -> TypingSession? {
+        queue.sync { make(mode) }
     }
 
-    private static func make(_ layout: PinyinLayout) -> PinyinSession? {
+    /// 词典与音节表随键盘扩展打包（project.yml 里作为资源文件）
+    private static func resource(_ name: String, _ ext: String) -> URL? {
+        Bundle(for: Composer.self).url(forResource: name, withExtension: ext)
+    }
+
+    private static func make(_ mode: PinyinMode) -> TypingSession? {
         guard !suspended else { return nil }
-        if let s = sessions[layout] { return s }
+        if let s = sessions[mode] { return s }
         let t0 = CACurrentMediaTime()
         if engine == nil {
+            guard let dict = resource("rime_ice_core", "bin"), let table = resource("pinyin_table", "tsv") else {
+                Bus.log("pinyin dictionary missing")
+                return nil
+            }
             do {
-                let t = CACurrentMediaTime()
-                let e = try PinyinEngine.start(userDirectory: PinyinEngine.defaultUserDirectory)
+                var config = EngineConfig()
+                config.mode = mode
+                let e = try PinyinEngine(dictionaryURL: dict, tableURL: table, config: config)
                 e.correction = desiredCorrection
                 engine = e
-                Bus.log("pinyin init \(Int((CACurrentMediaTime() - t) * 1000))ms")
+                Bus.log("pinyin init \(Int((CACurrentMediaTime() - t0) * 1000))ms")
             } catch {
                 Bus.log("pinyin engine failed: \(error)")
                 return nil
             }
         }
         guard let engine else { return nil }
-        let s = PinyinSession(engine: engine, layout: layout)
-        s.type(layout == .t9 ? "6" : "n")
-        s.clear()
-        sessions[layout] = s
+        let s = TypingSession(engine: engine, mode: mode)
+        s.correction = desiredCorrection
+        sessions[mode] = s
         loadMs = (loadMs ?? 0) + (CACurrentMediaTime() - t0) * 1000
         return s
     }
 }
 
-/// 打字面板的组字：拼音会话加九宫格 1 键的符号轮换。各操作返回要上屏的文字
+/// 打字面板的组字：按键落点交给 GBoard 引擎，出候选；各操作返回要上屏的文字
 final class Composer {
-    /// 九宫格 1 键空闲时轮换的符号，取雾凇 t9 的 1 键序列（待定，可换）
-    static let oneKeySymbols = ["@", ".", "/", ":", "_", "-", "#", "1"]
-
-    var layout: PinyinLayout = .qwerty {
+    /// 当前输入方式：全拼或小鹤双拼
+    var mode: PinyinMode = .quanpin {
         willSet {
-            guard newValue != layout else { return }
+            guard newValue != mode else { return }
             clear()
             sessionLoaded = false
         }
     }
-    /// 1 键符号轮换到第几个，nil 为未在轮换
-    private(set) var turn: Int?
+    /// 字母键在按键区里的位置；落点和它用同一个坐标系，引擎据此算按到了哪个键的附近
+    var layout: [KeyRect] = []
 
-    var session: PinyinSession? { PinyinLoader.session(layout) }
-    private var live: PinyinSession? { sessionLoaded ? session : nil }
+    private var live: TypingSession? { sessionLoaded ? PinyinLoader.session(mode) : nil }
     private var sessionLoaded = false
 
-    var isComposing: Bool { turn != nil || live?.isComposing == true }
+    var isComposing: Bool { live?.isComposing == true }
 
-    /// 候选栏首页（轮换时为转过的符号序列）
-    var candidates: [String] {
-        if let turn { return Self.rotated(turn) }
-        return live?.candidates.map(\.text) ?? []
-    }
+    /// 候选栏首页
+    var candidates: [String] { live?.candidates.map(\.text) ?? [] }
 
     /// 跨页读候选，展开候选用
     func candidates(from start: Int, limit: Int) -> [String] {
-        if let turn { return Array(Self.rotated(turn).dropFirst(start).prefix(limit)) }
-        return live?.candidates(from: start, limit: limit).map(\.text) ?? []
+        live?.candidates(from: start, limit: limit).map(\.text) ?? []
     }
 
-    /// 预编辑：已选定的字、九宫格已选拼音、其余拼音
+    /// 预编辑：已选定的字、未选定部分的读音
     var preedit: (confirmed: String, picked: [String], guess: [String]) {
-        if let turn { return ("", [], [Self.oneKeySymbols[turn]]) }
-        guard let s = live, s.isComposing else { return ("", [], []) }
-        return (s.confirmed, s.preedit.picked, s.preedit.guess)
+        (live?.confirmed ?? "", [], live?.pendingSyllables ?? [])
     }
 
-    var pinyinOptions: [String] { turn == nil ? live?.pinyinOptions ?? [] : [] }
-
-    static func rotated(_ i: Int) -> [String] {
-        Array(oneKeySymbols[i...] + oneKeySymbols[..<i])
-    }
-
-    private func use() -> PinyinSession? {
+    private func use() -> TypingSession? {
         sessionLoaded = true
-        return session
+        guard let s = PinyinLoader.session(mode) else { return nil }
+        if s.engine.layout != layout, !layout.isEmpty { s.engine.setLayout(layout) }
+        return s
     }
 
-    /// 拼音按键：全拼 a–z 与 `'`，九宫格 2–9。符号轮换中先上屏当前符号
-    func type(_ key: Character) -> String {
-        let out = turn != nil ? confirmAll() : ""
-        use()?.type(key)
-        return out
+    /// 字母键：组字收 a–z 与 `'`（分词）；`point` 是手指落点，没给（旁白激活）就当落在键中心
+    func type(_ key: Character, at point: CGPoint?) {
+        use()?.type(TypedKey(key, point: point))
     }
 
-    /// 九宫格 1 键：组字中分词，空闲时开始或继续轮换符号
-    func one() {
-        if let t = turn {
-            turn = (t + 1) % Self.oneKeySymbols.count
-        } else if live?.isComposing == true {
-            live?.type("'")
-        } else {
-            turn = 0
-        }
-    }
-
-    /// 组字中删一键（九宫格依次退回数字、已选拼音、已选的词）；没在组字返回 false
+    /// 组字中删一键；没在组字返回 false
     func deleteBackward() -> Bool {
-        if turn != nil {
-            turn = nil
-            return true
-        }
-        return live?.deleteBackward() ?? false
+        live?.deleteBackward() ?? false
     }
 
     /// 选候选（跨页序号），整段选完返回上屏文字
     func select(_ index: Int) -> String? {
-        if let t = turn {
-            let all = Self.rotated(t)
-            guard index < all.count else { return nil }
-            turn = nil
-            return all[index]
-        }
-        return live?.select(absolute: index)
+        live?.select(index)
     }
 
-    func pickPinyin(_ p: String) { live?.pickPinyin(p) }
-
-    /// 连续选首选直到组字结束（标点、0 之前用）；没有候选的部分原样上屏字母
+    /// 连续选首选直到组字结束（标点、0 之前用）；拼不出词的部分原样上屏字母
     func confirmAll() -> String {
-        if turn != nil { return select(0) ?? "" }
         guard let s = live, s.isComposing else { return "" }
+        var out = ""
         for _ in 0..<40 where s.isComposing && !s.candidates.isEmpty {
-            if let t = s.select(0) { return t }
+            out += s.select(0) ?? ""
         }
-        return s.isComposing ? s.commitRaw() : ""
+        return s.isComposing ? out + s.commitRaw() : out
     }
 
-    /// 不选词，上屏已选的字加拼音字母
+    /// 不选词，上屏已选定的字加拼音字母
     func commitRaw() -> String {
-        if let t = turn {
-            turn = nil
-            return Self.oneKeySymbols[t]
-        }
-        guard let s = live, s.isComposing else { return "" }
-        return s.commitRaw()
+        live?.commitRaw() ?? ""
     }
 
     func clear() {
-        turn = nil
         if live?.isComposing == true { live?.clear() }
     }
 }

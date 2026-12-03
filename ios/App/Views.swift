@@ -336,286 +336,6 @@ struct HistoryView: View {
     }
 }
 
-// MARK: - 九宫格键位
-
-/// 数字 1–9 与左侧标点列固定、不可交互；8 个功能键（⌫ 换行 重输 回车 123 符 中/英 空格）可拖到右列或底行任意位置。
-/// 拖动时像拼图：其他键实时让位、尺寸弹性重排，虚线框提示松手后的落点。按宽度自适应
-struct T9LayoutView: View {
-    @Binding var typing: TypingPrefs
-    @State private var width: CGFloat = 0
-    /// 正在拖的键、它的中心位置（跟手）、手指相对键中心的偏移、松手后的布局预览
-    @State private var dragging: String?
-    @State private var center: CGPoint = .zero
-    @State private var grab: CGSize = .zero
-    @State private var preview: T9Layout?
-
-    private static let letters = ["2": "ABC", "3": "DEF", "4": "GHI", "5": "JKL", "6": "MNO", "7": "PQRS", "8": "TUV", "9": "WXYZ", "1": "@/."]
-    private static let gap: CGFloat = 6
-
-    /// 键宽按 5 列均分；键高约为键宽 0.6（同系统九宫格比例），限制在 40–60 之间
-    private var col: CGFloat { max(0, (width - 4 * Self.gap) / 5) }
-    private var rowH: CGFloat { min(60, max(40, col * 0.6)) }
-    private var gridHeight: CGFloat { 4 * rowH + 3 * Self.gap }
-    private var layout: T9Layout { typing.t9Layout }
-    private var shown: T9Layout { preview ?? layout }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                grid
-                    .frame(maxWidth: .infinity)
-                    .frame(height: gridHeight)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                Text("按住功能键拖到右列或底行的任意位置，其他键会自动让位、调整大小，虚线框是松手后的位置。数字和标点列固定。「回车」在键盘上会随输入框显示为换行、发送、搜索等；「重输」清空正在打的拼音。改完下次弹出键盘生效。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                Button("恢复默认") { withAnimation(.snappy) { save(T9Layout()) } }
-                    .disabled(layout == T9Layout())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-            }
-            .padding(16)
-        }
-        .scrollDisabled(dragging != nil)
-        .background(Color(.systemGroupedBackground))
-        .sensoryFeedback(.selection, trigger: preview)
-        .navigationTitle("九宫格键位")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func frame(_ c: Double, _ r: Double, _ cw: Double = 1, _ rh: Double = 1) -> CGRect {
-        CGRect(x: c * (col + Self.gap), y: r * (rowH + Self.gap),
-               width: cw * col + (cw - 1) * Self.gap, height: rh * rowH + (rh - 1) * Self.gap)
-    }
-
-    private func frame(_ cell: T9Layout.Cell) -> CGRect { frame(cell.c, cell.r, cell.cw, cell.rh) }
-
-    private var grid: some View {
-        ZStack(alignment: .topLeading) {
-            punct(frame(0, 0, 1, 3))
-            ForEach(1...9, id: \.self) { n in digit(n, frame(Double((n - 1) % 3 + 1), Double((n - 1) / 3))) }
-            // 落点提示：拖动中的键在预览布局里的位置
-            if let dragging, let cell = shown.cells.first(where: { $0.id == dragging }) {
-                let f = frame(cell)
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentVK, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(Color.accentVK.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .frame(width: f.width, height: f.height)
-                    .position(x: f.midX, y: f.midY)
-                    .allowsHitTesting(false)
-            }
-            // 以键为身份：重排时各键从旧位置、旧尺寸动画到新的
-            ForEach(shown.cells, id: \.id) { key($0) }
-        }
-        .frame(width: width, height: gridHeight, alignment: .topLeading)
-        .coordinateSpace(name: "t9")
-    }
-
-    private func punct(_ f: CGRect) -> some View {
-        VStack(spacing: 0) {
-            ForEach(T9Layout.punct, id: \.self) { Text($0).frame(maxHeight: .infinity) }
-        }
-        .font(.subheadline).foregroundStyle(.tertiary)
-        .frame(width: f.width, height: f.height)
-        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .position(x: f.midX, y: f.midY)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("标点列（固定）")
-    }
-
-    private func digit(_ n: Int, _ f: CGRect) -> some View {
-        VStack(spacing: 0) {
-            Text("\(n)").font(.title3)
-            if let l = Self.letters["\(n)"] { Text(l).font(.caption2) }
-        }
-        .foregroundStyle(.tertiary)
-        .frame(width: f.width, height: f.height)
-        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .position(x: f.midX, y: f.midY)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(n)（固定）")
-    }
-
-    private func key(_ cell: T9Layout.Cell) -> some View {
-        let f = frame(cell), id = cell.id, lifted = dragging == id
-        return Text(T9Layout.name(id)).font(id.count == 1 ? .title3 : .subheadline)
-            .foregroundStyle(.primary)
-            .frame(width: f.width, height: f.height)
-            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(lifted ? Color.accentVK : Color.secondary.opacity(0.3), lineWidth: lifted ? 2 : 0.5))
-            .shadow(color: .black.opacity(lifted ? 0.25 : 0.08), radius: lifted ? 10 : 0.5, y: lifted ? 6 : 0.5)
-            .scaleEffect(lifted ? 1.06 : 1)
-            .opacity(lifted ? 0.92 : 1)
-            .position(lifted ? center : CGPoint(x: f.midX, y: f.midY))
-            .zIndex(lifted ? 1 : 0)
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .named("t9"))
-                    .onChanged { v in
-                        if dragging == nil {
-                            grab = CGSize(width: v.startLocation.x - f.midX, height: v.startLocation.y - f.midY)
-                            center = CGPoint(x: f.midX, y: f.midY)
-                            withAnimation(.snappy(duration: 0.15)) { dragging = id }
-                        }
-                        center = CGPoint(x: v.location.x - grab.width, y: v.location.y - grab.height)
-                        let next = layout.dropping(id, x: v.location.x / (col + Self.gap), y: v.location.y / (rowH + Self.gap))
-                        if next != preview { withAnimation(.snappy(duration: 0.25)) { preview = next } }
-                    }
-                    .onEnded { _ in
-                        withAnimation(.snappy) {
-                            if let preview { save(preview) }
-                            dragging = nil
-                            preview = nil
-                        }
-                    }
-            )
-            .accessibilityLabel(T9Layout.name(id))
-            .accessibilityHint("拖到右列或底行调整位置")
-    }
-
-    private func save(_ l: T9Layout) {
-        typing.t9Layout = l
-        typing.save()
-    }
-}
-
-// MARK: - 26 键键位
-
-/// 字母固定、不可交互；第三行右端的键与底行的 ⌫ 123 中/英 ， 。 空格 回车 可拖动：底行内重排，与第三行右端互换。
-/// 拖动时其他键实时让位，虚线框提示松手后的落点。按宽度自适应
-struct QwertyLayoutView: View {
-    @Binding var typing: TypingPrefs
-    @State private var width: CGFloat = 0
-    @State private var dragging: String?
-    @State private var center: CGPoint = .zero
-    @State private var grab: CGSize = .zero
-    @State private var preview: QwertyLayout?
-
-    private static let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-    private static let gap: CGFloat = 5
-    private static let vgap: CGFloat = 10
-
-    /// 一格 = 字母键宽 + 键距，整行 10 格
-    private var slot: CGFloat { max(0, (width + Self.gap) / 10) }
-    private var rowH: CGFloat { min(52, max(36, slot * 1.25)) }
-    private var gridHeight: CGFloat { 4 * rowH + 3 * Self.vgap }
-    private var layout: QwertyLayout { typing.qwerty }
-    private var shown: QwertyLayout { preview ?? layout }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                grid
-                    .frame(maxWidth: .infinity)
-                    .frame(height: gridHeight)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                Text("按住功能键拖动：在底行里左右调整顺序，拖到第三行右端（默认是删除键）或从那里拖下来就两键互换，空格会自动占满剩余宽度。字母固定。数字、符号页沿用同样的位置。改完下次弹出键盘生效。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                Button("恢复默认") { withAnimation(.snappy) { save(QwertyLayout()) } }
-                    .disabled(layout == QwertyLayout())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-            }
-            .padding(16)
-        }
-        .scrollDisabled(dragging != nil)
-        .background(Color(.systemGroupedBackground))
-        .sensoryFeedback(.selection, trigger: preview)
-        .navigationTitle("26 键键位")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func frame(_ x: Double, _ r: Int, _ w: Double = 1) -> CGRect {
-        CGRect(x: x * slot, y: CGFloat(r) * (rowH + Self.vgap), width: w * slot - Self.gap, height: rowH)
-    }
-
-    private func cells(_ l: QwertyLayout) -> [(id: String, f: CGRect)] {
-        let side = QwertyLayout.width("back")
-        return [(l.side, frame(10 - side, 2, side))] + l.bottomCells.map { ($0.id, frame($0.x, 3, $0.w)) }
-    }
-
-    private var grid: some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(Array(Self.rows.enumerated()), id: \.offset) { r, letters in
-                let x0 = Double(10 - letters.count) / 2
-                ForEach(Array(letters.enumerated()), id: \.offset) { i, c in fixed(String(c), frame(x0 + Double(i), r)) }
-            }
-            fixed("⇧", frame(0, 2, QwertyLayout.width("back")))
-            if let dragging, let f = cells(shown).first(where: { $0.id == dragging })?.f {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentVK, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(Color.accentVK.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .frame(width: f.width, height: f.height)
-                    .position(x: f.midX, y: f.midY)
-                    .allowsHitTesting(false)
-            }
-            ForEach(cells(shown), id: \.id) { key($0.id, $0.f) }
-        }
-        .frame(width: width, height: gridHeight, alignment: .topLeading)
-        .coordinateSpace(name: "qwerty")
-    }
-
-    private func fixed(_ text: String, _ f: CGRect) -> some View {
-        Text(text).font(.body)
-            .foregroundStyle(.tertiary)
-            .frame(width: f.width, height: f.height)
-            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-            .position(x: f.midX, y: f.midY)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private func key(_ id: String, _ f: CGRect) -> some View {
-        let lifted = dragging == id
-        return Text(QwertyLayout.name(id)).font(id.count <= 3 ? .body : .subheadline)
-            .lineLimit(1).minimumScaleFactor(0.6)
-            .foregroundStyle(.primary)
-            .frame(width: f.width, height: f.height)
-            .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(lifted ? Color.accentVK : Color.secondary.opacity(0.3), lineWidth: lifted ? 2 : 0.5))
-            .shadow(color: .black.opacity(lifted ? 0.25 : 0.08), radius: lifted ? 10 : 0.5, y: lifted ? 6 : 0.5)
-            .scaleEffect(lifted ? 1.06 : 1)
-            .opacity(lifted ? 0.92 : 1)
-            .position(lifted ? center : CGPoint(x: f.midX, y: f.midY))
-            .zIndex(lifted ? 1 : 0)
-            .gesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .named("qwerty"))
-                    .onChanged { v in
-                        if dragging == nil {
-                            grab = CGSize(width: v.startLocation.x - f.midX, height: v.startLocation.y - f.midY)
-                            center = CGPoint(x: f.midX, y: f.midY)
-                            withAnimation(.snappy(duration: 0.15)) { dragging = id }
-                        }
-                        center = CGPoint(x: v.location.x - grab.width, y: v.location.y - grab.height)
-                        let next = layout.dropping(id, x: v.location.x / slot, y: v.location.y / (rowH + Self.vgap))
-                        if next != preview { withAnimation(.snappy(duration: 0.25)) { preview = next } }
-                    }
-                    .onEnded { _ in
-                        withAnimation(.snappy) {
-                            if let preview { save(preview) }
-                            dragging = nil
-                            preview = nil
-                        }
-                    }
-            )
-            .accessibilityLabel(QwertyLayout.name(id))
-            .accessibilityHint("拖到底行或第三行右端调整位置")
-    }
-
-    private func save(_ l: QwertyLayout) {
-        typing.qwerty = l
-        typing.save()
-    }
-}
-
 // MARK: - 顶栏按钮
 
 struct ToolbarLayoutView: View {
@@ -791,9 +511,8 @@ struct SettingsView: View {
         if typing.enabledModes.isEmpty {
             typing.useQwerty = true
         }
-        let current = typing.t9 ? "t9" : (typing.shuangpin ? "shuangpin" : "qwerty")
+        let current = typing.shuangpin ? "shuangpin" : "qwerty"
         if !typing.enabledModes.contains(current), let first = typing.enabledModes.first {
-            typing.t9 = first == "t9"
             typing.shuangpin = first == "shuangpin"
         }
         typing.save()
@@ -815,24 +534,12 @@ struct SettingsView: View {
                         .onChange(of: typing.useQwerty) { modesChanged() }
                     Toggle("双拼", isOn: $typing.useShuangpin)
                         .onChange(of: typing.useShuangpin) { modesChanged() }
-                    Toggle("九键", isOn: $typing.useT9)
-                        .onChange(of: typing.useT9) { modesChanged() }
-                    if typing.useShuangpin {
-                        Picker("双拼方案", selection: $typing.shuangpinScheme) {
-                            ForEach(ShuangpinScheme.allCases) { Text($0.name).tag($0.rawValue) }
-                        }
-                        .onChange(of: typing.shuangpinScheme) { typing.save() }
-                    }
                 } header: { Text("输入方式") } footer: {
                     Text("键盘上只在这些开启的方式之间切换（点顶栏的胶囊）。至少保留一种。")
                 }
                 Section {
                     Toggle("拼音显示在输入框里", isOn: $typing.inlinePinyin)
                         .onChange(of: typing.inlinePinyin) { typing.save() }
-                    if typing.useT9 {
-                        NavigationLink("九宫格键位") { T9LayoutView(typing: $typing) }
-                    }
-                    NavigationLink("26 键键位") { QwertyLayoutView(typing: $typing) }
                     NavigationLink("顶栏按钮") { ToolbarLayoutView(typing: $typing) }
                     Toggle("邻键纠错", isOn: $typing.correction)
                         .onChange(of: typing.correction) { typing.save() }
@@ -845,7 +552,7 @@ struct SettingsView: View {
                         .onChange(of: typing.haptics) { typing.save() }
                     Toggle("显示按键耗时", isOn: $typing.metrics)
                         .onChange(of: typing.metrics) { typing.save() }
-                } header: { Text("键盘") } footer: { Text("键盘顶部胶囊在当前开启的输入方式之间切换，切过就记住。九宫格和 26 键的功能键（删除、回车、123、中/英、空格等）可以拖动调整位置；顶栏按钮可以调整顺序。字母、数字键上滑输入角上的数字。「邻键纠错」开启时，打错相邻键或拼错一两个字母也会把正确的词放进候选；「数字键盘」选九宫格时，26 键按 123 与九键一致。按键震动需允许完全访问；按键耗时显示在键盘底部，排查卡顿用。") }
+                } header: { Text("键盘") } footer: { Text("键盘顶部胶囊在全拼和小鹤双拼之间切换，切过就记住。「邻键纠错」开启时，按到相邻的键也会把正确的词排在候选前面；「数字键盘」选九宫格时，按 123 进入的是 3×3 的大数字键。长按逗号、句号键可以输入其他标点，长按首行字母可以输入数字。按键震动需允许完全访问；按键耗时显示在键盘底部，排查卡顿用。") }
                 Section("通用") {
                     Button("重新查看引导", action: reonboard)
                 }

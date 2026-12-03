@@ -60,6 +60,24 @@ public final class PinyinEngine {
         return decoder.decode(alternatives: alts, hits: taps.map(\.hitKey))
     }
 
+    /// 一次按键的候选键：开纠错时按落点算出带权的邻近键，关纠错时只有按到的那个键。
+    public func alternatives(for key: TypedKey) -> [KeyAlternative] {
+        let f = spatial.keys.first { $0.label == key.key }?.frame
+        let point = key.point ?? f.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+        guard correction else { return [KeyAlternative(key: key.key, penalty: 0)] }
+        return spatial.alternatives(at: point, hitKey: key.key)
+    }
+
+    /// 邻键纠错开关：关掉后每次按键只当作按到的那个键
+    public var correction = true {
+        didSet { if correction != oldValue { decoder = Decoder(dictionary: dictionary, table: table, config: config) } }
+    }
+
+    /// 直接用候选键序列解码（`TypingSession` 用，避免重复计算空间模型）
+    public func decode(alternatives alts: [[KeyAlternative]], hits: [Character]) -> [Candidate] {
+        decoder.decode(alternatives: alts, hits: hits)
+    }
+
     /// 便捷入口：按一串字母解码，落点取各键中心（相当于零误差点击）。
     public func decode(letters: some StringProtocol) -> [Candidate] {
         decode(taps: Self.taps(for: String(letters), in: spatial.keys))

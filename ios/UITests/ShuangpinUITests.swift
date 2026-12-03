@@ -34,9 +34,9 @@ final class ShuangpinUITests: XCTestCase {
         XCTAssertTrue(notes.buttons["语音输入"].exists, "没找到 VoiceKey 键盘")
     }
 
-    /// 点布局胶囊直到切到指定模式（全拼 → 双拼 → 九键 → 全拼）
+    /// 点布局胶囊直到切到指定模式（全拼 → 双拼 → 全拼）
     private func switchLayout(to name: String) {
-        for _ in 0..<4 {
+        for _ in 0..<3 {
             if (layout.value as? String) == name { return }
             layout.tap()
             usleep(400_000)
@@ -50,8 +50,8 @@ final class ShuangpinUITests: XCTestCase {
 
     func testShuangpinNiHaoAndChina() {
         openNote()
-        switchLayout(to: "小鹤")
-        XCTAssertEqual(layout.value as? String, "小鹤")
+        switchLayout(to: "双拼")
+        XCTAssertEqual(layout.value as? String, "双拼")
 
         // 单音节精确输入时，排名第一的应该是这个音节的常用字，不能被纠错抢走
         for (keys, want) in [("ji", "级"), ("ni", "你")] {

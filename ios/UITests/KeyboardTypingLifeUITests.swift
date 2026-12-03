@@ -1,7 +1,7 @@
 import XCTest
 
 /// 无人值守：在备忘录里用 VoiceKey 键盘打拼音，然后切到后台再回来，重复 3 轮。
-/// 验证键盘收起时释放 Rime（leveldb 用户词典）后，扩展不再被 RunningBoard 以 0xDEAD10CC 杀掉。
+/// 验证键盘收起后反复打开、切换，键盘扩展不会被系统杀掉。
 /// 键盘须已添加并开「允许完全访问」。
 final class KeyboardTypingLifeUITests: XCTestCase {
     private let notes = XCUIApplication(bundleIdentifier: "com.apple.mobilenotes")
@@ -40,7 +40,7 @@ final class KeyboardTypingLifeUITests: XCTestCase {
         openNote()
         for i in 1...3 {
             field.tap()
-            // 打一串拼音，触发 Rime 用户词典（leveldb）打开
+            // 打一串拼音，触发拼音引擎加载
             let before = (field.value as? String) ?? ""
             for c in ["n", "i", "h", "a", "o"] where key(c).exists { key(c).tap() }
             sleep(1)

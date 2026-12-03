@@ -3,7 +3,7 @@
 按 GBoard Android 中文引擎的算法结构重新实现的拼音输入法引擎（纯 Swift，零第三方依赖），
 支持 **全拼** 和 **小鹤双拼**，词库使用 **rime-ice 最新正式版 + 本地补充新词**。
 
-本目录独立于上游的 `ios/`，不引用其中任何代码；算法依据见 `../gboard_decompile/03_analysis/`
+iOS 键盘扩展（`ios/Keyboard/`）通过本包的 `PinyinEngine` / `TypingSession` 打字；算法依据见 `../gboard_decompile/03_analysis/`
 （尤其是 `11_core_algorithms.md` 与 `02_spatial_correction.md`）。
 
 ## 1. 与 GBoard 的对应关系
@@ -30,12 +30,14 @@ gboard_engine/
 │   ├── PinyinTable.swift              音节 token 表 + 小鹤码
 │   ├── PinyinDictionary.swift         二进制词典（排序数组 + 二分查找 + 补全 top-k）
 │   ├── Decoder.swift                  音节格、词格、组句、候选排序
-│   ├── Engine.swift                   门面 PinyinEngine
-│   └── Resources/pinyin_table.tsv     构建工具生成的音节表（随包分发）
+│   ├── Engine.swift                   门面 PinyinEngine：一次解码
+│   ├── TypingSession.swift            有状态的组字会话：逐键输入、退格、选词、分词符
+│   └── Resources/pinyin_table.tsv     构建工具生成的音节表
 ├── Sources/gboard_cli/main.swift      解码演示 + 抖动点击基准
-├── Tests/GboardEngineTests/           单元测试
-├── tools/build_dict.py                rime-ice → 二进制词典
-└── build/                             构建产物（已被仓库 .gitignore 忽略）
+├── Tests/GboardEngineTests/           单元测试（引擎 + 组字会话）
+├── tools/build_data.sh                下载 rime-ice、补新词、调用 build_dict.py，产出词典
+├── tools/build_dict.py                rime-ice 词表 → 二进制词典
+└── build/                             构建产物：rime_ice_core.bin 等（已被仓库 .gitignore 忽略）
 ```
 
 ## 3. 构建与运行
@@ -43,13 +45,8 @@ gboard_engine/
 ```bash
 cd gboard_engine
 
-# 1) 生成词典与音节表（输入都是仓库里已有的文件，不联网）
-python3 tools/build_dict.py \
-    --rime-ice-dir ../ios/Pinyin/.cache/data/cn_dicts \
-    --extra-dict    ../ios/Pinyin/.cache/data/extra.dict.yaml \
-    --flypy-schema  ../ios/Pinyin/rime/vk_sp_flypy.schema.yaml \
-    --out build
-cp build/pinyin_table.tsv Sources/GboardEngine/Resources/pinyin_table.tsv
+# 1) 生成词典与音节表（首次联网下载 rime-ice，版本与 sha256 固定在 tools/versions.env）
+tools/build_data.sh
 
 # 2) 编译（本机沙盒里 SwiftPM 的 manifest 沙盒不可用，需加 --disable-sandbox）
 swift build --disable-sandbox -c release
@@ -115,16 +112,20 @@ rime-ice 另有一份 `tencent.dict.yaml`（约 98 万条长尾词），但它�
 测试口径：300 个权重最高的双字词，每次按键在键中心叠加正态抖动，命中键按落点所在矩形判定。
 单元测试 8 个全部通过，其中包括「零误差输入 200+ 个高频词，第一名必须是字面候选」。
 
-## 6. 尚未实现
+## 6. iOS 键盘里的接入
 
-- **接入 iOS 键盘扩展**：目前只有 Swift Package 和命令行工具，没有改 `ios/` 下任何文件。
-  接入点有三个：把包加进工程、在 `KeyboardViewController` 里把触摸落点与键矩形传给 `PinyinEngine.decode(taps:)`、
-  把 `Candidate` 列表接到候选栏。
+- `ios/project.yml` 把本包作为本地依赖加进键盘扩展，`build/rime_ice_core.bin` 与 `pinyin_table.tsv` 作为资源文件随扩展打包。
+- `ios/Keyboard/Typing.swift` 的 `PinyinLoader` 在键盘出现时后台加载词典，`Composer` 包一个 `TypingSession`：
+  把字母键的位置（`KeyRect`）和每次按键的落点交给引擎，候选接到候选栏。
+- 选词、退格、分词符 `'`、原样上屏的规则都在 `TypingSession` 里，由 `swift test` 覆盖。
+- 「邻键纠错」设置对应 `PinyinEngine.correction`；关闭后每次按键只当作按到的那个键。
+
+## 7. 尚未实现
 - **二元语言模型（bigram）**：现在只有一元模型，同音词按词频排序，整句里的字词组合不够准
   （例如「讨论吧 / 讨论把」）。rime 的 `zh-hans-t-essay-bgw.gram` 是现成的 bigram 数据，需要单独解析。
 - **用户词典与自学习**、**模糊音**（GBoard 的 12 组开关）、**繁体 / OpenCC**、**词库更新后重新标定参数**。
 - 模拟基准用的是理想化的高斯抖动，真实的快速打字误差分布要靠真机数据校准。
 
-## 7. 许可提示
+## 8. 许可提示
 
 rime-ice 词库是 GPL-3.0。个人自用没有问题；如果将来要分发含有这份词库的构建，需要评估与仓库 Apache-2.0 许可的兼容性。

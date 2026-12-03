@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// 无人值守：剪贴板面板（粘贴 + 删除单条）与 123 九宫格数字键盘（全拼/双拼/九键）。
+/// 无人值守：剪贴板面板（粘贴 + 删除单条）与数字键盘（10 键数字行 / 九宫格）。
 /// 键盘须已添加并开「允许完全访问」。
 final class ClipboardNumericUITests: XCTestCase {
     private let notes = XCUIApplication(bundleIdentifier: "com.apple.mobilenotes")
@@ -52,9 +52,9 @@ final class ClipboardNumericUITests: XCTestCase {
         return ok()
     }
 
-    /// 点布局胶囊直到切到指定模式（全拼 → 双拼 → 九键 → 全拼）
+    /// 点布局胶囊直到切到指定模式（全拼 → 双拼 → 全拼）
     private func switchLayout(to name: String) {
-        for _ in 0..<4 {
+        for _ in 0..<3 {
             if (layout.value as? String) == name { return }
             layout.tap()
             usleep(400_000)
@@ -137,7 +137,7 @@ final class ClipboardNumericUITests: XCTestCase {
         notes.buttons["完成"].tap()
     }
 
-    /// 26 键默认用 10 键数字行（1 和 0 同一行）；九键数字页仍是九宫格（0 在底行）
+    /// 数字页默认用 10 键数字行（1 和 0 同一行）；切换键切到九宫格后 0 在底行
     func testNumericKeypadDefaultsToRow() {
         openNote()
         notes.buttons["123"].tap()
@@ -145,12 +145,11 @@ final class ClipboardNumericUITests: XCTestCase {
         XCTAssertTrue(notes.buttons["0"].exists)
         XCTAssertLessThan(abs(notes.buttons["1"].frame.midY - notes.buttons["0"].frame.midY), 10,
                           "26 键的 123 应该是 10 键数字行")
-        notes.buttons["ABC"].tap()
-
-        switchLayout(to: "九键")
-        notes.buttons["123"].tap()
-        XCTAssertTrue(notes.buttons["1"].waitForExistence(timeout: 3), "九键 123 页没打开")
+        notes.buttons["数字键盘样式"].tap()
         XCTAssertGreaterThan(notes.buttons["0"].frame.midY - notes.buttons["1"].frame.midY, 40,
-                             "九键的数字页应该是九宫格")
+                             "切换后数字页应该是九宫格")
+        notes.buttons["数字键盘样式"].tap()
+        XCTAssertLessThan(abs(notes.buttons["1"].frame.midY - notes.buttons["0"].frame.midY), 10, "再切回 10 键数字行")
+        notes.buttons["ABC"].tap()
     }
 }

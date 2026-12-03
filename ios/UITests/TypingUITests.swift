@@ -1,6 +1,6 @@
 import XCTest
 
-/// 真机：26 键全拼、九宫格打字，并在键盘进程里读按键耗时与内存（-typing metrics 时键盘底部显示）。
+/// 真机：26 键全拼打字，并在键盘进程里读按键耗时与内存（-typing metrics 时键盘底部显示）。
 /// 宿主为主 App 引导里的「试一试」输入框，VoiceKey 键盘须已添加并开「允许完全访问」。
 final class TypingUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -135,58 +135,4 @@ final class TypingUITests: XCTestCase {
         report("qwerty")
     }
 
-    func testT9() {
-        launch("t9,metrics")
-        type("64426")
-        XCTAssertEqual(first.label, "你好")
-        shot("t1-composing")
-        key("空格").tap()
-        XCTAssertEqual(text, "你好")
-
-        // 左列选拼音收窄候选
-        type("94")
-        XCTAssertTrue(app.scrollViews["t9-list"].buttons["xi"].exists)
-        app.scrollViews["t9-list"].buttons["xi"].tap()
-        XCTAssertEqual(app.staticTexts["preedit"].label, "xi")
-        first.tap()
-        XCTAssertEqual(text.count, 3)
-
-        // 1 键空闲时轮换英文符号，空格上屏当前符号
-        type("11")
-        XCTAssertEqual(first.label, ".")
-        key("空格").tap()
-        XCTAssertTrue(text.hasSuffix("."), text)
-        // 0 单独一个键
-        pad("0").tap()
-        XCTAssertTrue(text.hasSuffix(".0"), text)
-        // 空闲时左列为中文标点
-        app.scrollViews["t9-list"].buttons["。"].tap()
-        XCTAssertTrue(text.hasSuffix(".0。"), text)
-
-        for d in ["64632", "9426", "7448", "24", "43", "94", "9433", "642", "4846", "736"] {
-            type(d)
-            commitFirst()
-        }
-        shot("t2-typed")
-
-        // 英文不做九宫格
-        key("中英切换").tap()
-        XCTAssertTrue(key("q").waitForExistence(timeout: 2), "英文应为 26 键")
-        key("中英切换").tap()
-        XCTAssertTrue(key("2").waitForExistence(timeout: 2))
-        report("t9")
-
-        // 切布局同步改默认：重开键盘后仍是 26 键
-        key("26").tap()
-        XCTAssertTrue(key("q").waitForExistence(timeout: 2))
-        app.terminate()
-        app.launchArguments = ["-onboarded", "NO"]
-        app.launch()
-        for _ in 0..<12 {
-            if tapIf("去试一试") { break }
-            if !(tapIf("开始设置（约 1 分钟）") || tapIf("下一步") || tapIf("稍后再说")) { sleep(1) }
-        }
-        XCTAssertTrue(key("语音输入").waitForExistence(timeout: 5))
-        XCTAssertTrue(key("q").exists, "切过的布局应成为默认")
-    }
 }

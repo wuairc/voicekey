@@ -71,6 +71,8 @@ public struct Candidate: Equatable, Sendable {
     /// 路径上用了几个非字面键。0 表示完全按字面输入得到，是「字面候选」。
     public let substitutions: Int
     public let kind: Kind
+    /// 这个候选用掉了输入里的几个按键。只覆盖输入前缀的词（`kind == .prefix`）小于输入长度，其余都等于输入长度。
+    public let covered: Int
 
     public var isLiteral: Bool { substitutions == 0 }
 }
@@ -110,6 +112,8 @@ final class Decoder {
         var cost: Float
         var subs: Int
         var kind: Candidate.Kind
+        /// 覆盖到输入的第几个按键
+        var covered: Int
     }
 
     private final class TrieNode {
@@ -321,7 +325,7 @@ final class Decoder {
         func wordDrafts(_ edge: WordEdge, kind: Candidate.Kind, extra: Float) {
             for entry in edge.entries {
                 let c = edge.cost - dict.logWeight(entry) + extra
-                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: edge.subs, kind: kind))
+                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: edge.subs, kind: kind, covered: edge.to))
             }
         }
 
@@ -341,7 +345,7 @@ final class Decoder {
                 guard seenCompletion.insert(entry).inserted else { continue }
                 let extraTokens = Float(dict.tokenLength(entry) - node.path.count)
                 let c = node.cost - dict.logWeight(entry) + config.completionCost * extraTokens
-                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: node.subs, kind: .completion))
+                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: node.subs, kind: .completion, covered: n))
             }
         }
 
@@ -376,7 +380,7 @@ final class Decoder {
             text = parts.reversed().joined()
             pinyin = pinyins.reversed().joined(separator: " ")
             // 路径含 k 个词时只记 k−1 个词惩罚：单个词组成的「句子」与对应的单词候选同价。
-            drafts.append(Draft(text: text, pinyin: pinyin, cost: best[n] - wordPenalty, subs: subs, kind: .sentence))
+            drafts.append(Draft(text: text, pinyin: pinyin, cost: best[n] - wordPenalty, subs: subs, kind: .sentence, covered: n))
         }
 
         // 5. 排序与字面保护
@@ -423,9 +427,9 @@ final class Decoder {
         }
         var result = sorted.prefix(config.maxCandidates - 1).map {
             Candidate(text: $0.draft.text, pinyin: $0.draft.pinyin, cost: $0.draft.cost,
-                      substitutions: $0.draft.subs, kind: $0.draft.kind)
+                      substitutions: $0.draft.subs, kind: $0.draft.kind, covered: $0.draft.covered)
         }
-        let rawCandidate = Candidate(text: raw, pinyin: raw, cost: .infinity, substitutions: 0, kind: .raw)
+        let rawCandidate = Candidate(text: raw, pinyin: raw, cost: .infinity, substitutions: 0, kind: .raw, covered: raw.count)
         if let i = result.firstIndex(where: { $0.text == raw }) {
             result[i] = rawCandidate
         } else {

@@ -12,8 +12,8 @@ import UIKit.UIGestureRecognizerSubclass
 ///   松手时还停在原键上则照常输入「，」「。」；
 /// - 数字页第 2、3 行和符号页的行内顺序同样按频率排（见 Symbols.swift）。
 ///
-/// 空格 / 删除的触摸阶段、长按移光标、🌐 真按钮等与原来的 KeyPad 相同，控制器无感。
-final class ModernPad: UIView, PadSurface {
+/// 数字页的摆法由主 App「设置 › 键盘 › 数字键盘」决定，页上的切换键改的也是这个设置。
+final class ModernPad: UIView {
     private enum Width { case unit, sys, enter, flex }
 
     private struct Item {
@@ -27,8 +27,10 @@ final class ModernPad: UIView, PadSurface {
     /// 系统键盘的键圆角
     static let radius: CGFloat = KeyPad.radius
 
+    /// 按下一个键（松手时）。旁白、测试直接激活按钮时走这里，没有落点
     var onKey: ((KeyPad.Key) -> Void)?
-    var onList: ((String, _ pinyin: Bool) -> Void)?
+    /// 手指按下后松开的键和落点（按键区坐标）。字母键的落点交给拼音引擎算邻键纠错
+    var onTap: ((KeyPad.Key, CGPoint) -> Void)?
     var wire: ((KeyButton, KeyPad.Key) -> Void)?
     var onTrack: ((KeyButton, KeyPad.Key, UITouch.Phase, UITouch) -> Void)?
     var onCursor: ((KeyButton, UITouch.Phase, UITouch) -> Void)?
@@ -62,11 +64,17 @@ final class ModernPad: UIView, PadSurface {
     required init?(coder: NSCoder) { fatalError() }
 
     var keys: [KeyButton] { rows.flatMap { $0.map(\.button) } }
-    /// 新按键区没有九宫格左列；控制器淡化界面时会取它，给一个空视图即可
-    private let noList = UIView()
-    var sideList: UIView { noList }
+    /// 字母键的位置（按键区坐标），拼音引擎用它和落点判断按到了哪个键的附近
+    var letterFrames: [(label: Character, frame: CGRect)] {
+        rows.joined().compactMap {
+            if case .letter(let c) = $0.key { return (c, $0.button.frame) }
+            return nil
+        }
+    }
 
     func set(_ s: KeyPad.Spec) {
+        // 进数字页时读一次设置；之后在键盘上切换的结果等下次进数字页再读
+        if s.page == .num, s != built { numGrid = TypingPrefs.load().numGrid }
         spec = s
         guard built != s else { return }
         built = s
@@ -74,8 +82,7 @@ final class ModernPad: UIView, PadSurface {
         rebuild()
     }
 
-    /// 数字页用九宫格还是 10 键数字行。主 App「设置 › 键盘 › 数字键盘」就是这一个开关，
-    /// 在键盘上按切换键改的也是它（通过 onNumGrid 交给外面保存）
+    /// 数字页用九宫格还是 10 键数字行（`TypingPrefs.numGrid`）
     var numGrid = false {
         didSet {
             guard numGrid != oldValue, built == spec, spec.page == .num else { return }
@@ -83,8 +90,13 @@ final class ModernPad: UIView, PadSurface {
             rebuild()
         }
     }
-    /// 在数字页上按了切换键，参数是切换后的 numGrid
-    var onNumGrid: ((Bool) -> Void)?
+    /// 切换数字页样式后保存，默认写回主 App 的同一个设置
+    var persistNumGrid: (Bool) -> Void = { grid in
+        var p = TypingPrefs.load()
+        guard p.numGrid != grid else { return }
+        p.numGrid = grid
+        p.save()
+    }
 
     private func rebuild() {
         rows.flatMap { $0 }.forEach { $0.button.removeFromSuperview() }
@@ -106,7 +118,7 @@ final class ModernPad: UIView, PadSurface {
     private(set) var grid = false
 
     /// 每次按键后刷新会变的部分
-    func update(composing: Bool, pinyin: [String]) {
+    func update(composing: Bool) {
         self.composing = composing
         space?.setTitle(composing ? "首选词" : "空格", for: .normal)
         space?.accessibilityHint = composing ? "选择首选词" : "长按移动光标"
@@ -132,14 +144,6 @@ final class ModernPad: UIView, PadSurface {
             b = KeyButton(t, style: .key)
             b.fontSize = 23
             b.accessibilityLabel = String(c)
-        case .digit(let c):
-            b = KeyButton(String(c), style: .key)
-            b.fontSize = 23
-            b.accessibilityLabel = String(c)
-        case .one:
-            b = KeyButton("1", style: .key)
-            b.fontSize = 23
-            b.accessibilityLabel = "1"
         case .text(let s):
             b = KeyButton(s, style: .key)
             b.fontSize = s.count == 1 && s.first!.isNumber ? 23 : 20
@@ -157,13 +161,6 @@ final class ModernPad: UIView, PadSurface {
             b.fontSize = 16
             b.accessibilityIdentifier = "换行"
             enter = b
-        case .newline:
-            b = KeyButton("换行", style: .key)
-            b.fontSize = 16
-            b.accessibilityLabel = "换行符"
-        case .retype:
-            b = KeyButton("重输", style: .key)
-            b.fontSize = 16
         case .globe:
             b = KeyButton(symbol: "globe", style: .key)
             b.accessibilityLabel = "切换输入法"
@@ -255,7 +252,7 @@ final class ModernPad: UIView, PadSurface {
             guard let self else { return }
             numGrid.toggle()
             onFeedback?()
-            onNumGrid?(numGrid)
+            persistNumGrid(numGrid)
         }
         return Item(key: .page(.num), button: b)
     }
@@ -511,7 +508,7 @@ final class ModernPad: UIView, PadSurface {
         }
         show(t, down: false)
         guard !cancelled else { return }
-        onKey?(t.item.key)
+        if let p = t.touch?.location(in: self) { onTap?(t.item.key, p) } else { onKey?(t.item.key) }
     }
 
     /// 按下态：键变色；字母、符号键弹出放大字

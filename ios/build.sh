@@ -4,8 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 VoiceKeyCore/build-xcframework.sh
-Pinyin/build-xcframework.sh
-Pinyin/build-data.sh
+../gboard_engine/tools/build_data.sh
 xcodegen generate --quiet
 if [ "${1:-}" = "--unsigned" ]; then
     U=build/unsigned

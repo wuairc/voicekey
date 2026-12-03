@@ -1,7 +1,7 @@
-import Pinyin
+import GboardEngine
 import UIKit
 
-/// 正式版键盘：打开默认打字（26 键全拼 / 九宫格），左上角麦克风进语音。界面按 design/ios/index.html，协议按 ios/PROTOCOL.md
+/// 正式版键盘：打开默认打字（26 键全拼 / 小鹤双拼），左上角麦克风进语音。界面按 design/ios/index.html，协议按 ios/PROTOCOL.md
 final class KeyboardViewController: UIInputViewController {
     // MARK: 视图
 
@@ -15,8 +15,8 @@ final class KeyboardViewController: UIInputViewController {
     private let compBar = CompBar()
     private let content = UIView()
     private let voiceBox = UIStackView()
-    /// 26 键走新设计的按键区（KeyboardV2），九宫格仍走原 KeyPad
-    private let keypad = TypingPad()
+    /// 按键区（KeyboardV2）：26 键、数字页、符号页
+    private let keypad = ModernPad()
     /// 语音模式底排的 🌐；系统已在键盘下方提供时隐藏
     private let voiceGlobe = KeyButton(symbol: "globe", style: .fn)
     /// 语音模式底排的换行键，标题同打字键盘随 returnKeyType 变
@@ -169,11 +169,11 @@ final class KeyboardViewController: UIInputViewController {
         prefs = TypingPrefs.load()
         PinyinLoader.setCorrection(prefs.correction)
         applyToolbar()
-        composer.layout = Self.layout(for: prefs)
+        composer.mode = Self.pinyinMode(for: prefs)
         composer.clear()
         marked = ""
         typingDocument = documentID
-        PinyinLoader.warm(composer.layout)
+        PinyinLoader.warm(composer.mode)
         mode = .type
         page = .abc
         shift = false
@@ -199,7 +199,7 @@ final class KeyboardViewController: UIInputViewController {
             if multi { CommandQueue.send(.close, utt: u.id) }
         }
         typer?.abandon()
-        // 先清组字（要用引擎），再释放；反过来会在暂停后重新初始化 Rime、重新打开 leveldb
+        // 先清组字（要用引擎），再释放词典；反过来会在暂停后又把词典加载回来
         composer.clear()
         PinyinLoader.suspend()
         reset()
@@ -1128,11 +1128,8 @@ final class KeyboardViewController: UIInputViewController {
             return self.mode == .type && !self.composer.isComposing && self.cursorKey == nil
         }
         keypad.onFeedback = { [weak self] in self?.keyFeedback() }
-        keypad.onKey = { [weak self] in self?.press($0) }
-        keypad.onList = { [weak self] item, pinyin in
-            guard let self else { return }
-            if pinyin { self.timed { self.composer.pickPinyin(item) } } else { self.commitThen(item) }
-        }
+        keypad.onKey = { [weak self] in self?.press($0, at: nil) }
+        keypad.onTap = { [weak self] key, point in self?.press(key, at: point) }
         compBar.onPick = { [weak self] i in self?.pickCandidate(i) }
         compBar.onMore = { [weak self] in self?.timed { self?.expanded.toggle() } }
         grid.source = { [weak self] in self?.composer.candidates(from: $0, limit: $1) ?? [] }
@@ -1232,22 +1229,18 @@ final class KeyboardViewController: UIInputViewController {
         render()
     }
 
-    /// 当前偏好对应的中文布局
-    private static func layout(for p: TypingPrefs) -> PinyinLayout {
-        p.t9 ? .t9 : (p.shuangpin ? .shuangpin(p.shuangpinScheme) : .qwerty)
+    /// 当前偏好对应的拼音输入方式：小鹤双拼或全拼
+    private static func pinyinMode(for p: TypingPrefs) -> PinyinMode {
+        p.shuangpin ? .flypy : .quanpin
     }
 
     /// 当前输入方式的标识
     private func currentMode() -> String {
-        prefs.t9 ? "t9" : (prefs.shuangpin ? "shuangpin" : "qwerty")
+        prefs.shuangpin ? "shuangpin" : "qwerty"
     }
 
-    private static func modeName(_ mode: String, _ p: TypingPrefs) -> String {
-        switch mode {
-        case "t9": "九键"
-        case "shuangpin": ShuangpinScheme.named(p.shuangpinScheme).name
-        default: "全拼"
-        }
+    private static func modeName(_ mode: String) -> String {
+        mode == "shuangpin" ? "双拼" : "全拼"
     }
 
     /// 键盘里切布局：只在设置里开启的输入方式之间轮换，切过就记住
@@ -1263,28 +1256,27 @@ final class KeyboardViewController: UIInputViewController {
             composer.clear()
             expanded = false
             page = .abc
-            prefs.t9 = next == "t9"
             prefs.shuangpin = next == "shuangpin"
             if TypingPrefs.toggleSetsDefault { prefs.save() }
-            composer.layout = Self.layout(for: prefs)
+            composer.mode = Self.pinyinMode(for: prefs)
         }
-        PinyinLoader.warm(composer.layout)
-        flash("已切到\(Self.modeName(next, prefs)) · 下次打开沿用")
+        PinyinLoader.warm(composer.mode)
+        flash("已切到\(Self.modeName(next)) · 下次打开沿用")
     }
 
     private func renderTyping() {
         let composing = zh && composer.isComposing
         if !composing { expanded = false }
-        // 26 键（全拼/双拼）按 123 时用不用九宫格数字键盘
-        let numGrid = prefs.numGrid && page == .num
-        keypad.set(KeyPad.Spec(t9: zh && (prefs.t9 || numGrid), zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey, t9Layout: prefs.t9Layout, qwertyLayout: prefs.qwerty))
-        if cursorKey == nil { keypad.update(composing: composing, pinyin: zh ? composer.pinyinOptions : []) }
+        keypad.set(KeyPad.Spec(zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey))
+        if cursorKey == nil { keypad.update(composing: composing) }
+        // 键位摆好后交给引擎：字母键的位置用来判断落点按到了哪个键的附近
+        composer.layout = keypad.letterFrames.map { KeyRect(label: $0.label, frame: $0.frame) }
         keypad.isHidden = expanded
         grid.isHidden = !expanded
         top.isHidden = composing
         compBar.isHidden = !composing
         layoutButton.isHidden = !zh || prefs.enabledModes.count <= 1
-        let modeName = Self.modeName(currentMode(), prefs)
+        let modeName = Self.modeName(currentMode())
         if layoutTitleMode != modeName {
             layoutTitleMode = modeName
             let attrs = [NSAttributedString.Key.font: UIFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.fg]
@@ -1315,23 +1307,20 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func press(_ key: KeyPad.Key) {
+    /// `point`：手指落点（按键区坐标），中文时交给拼音引擎做邻键纠错；旁白、测试激活时为 nil
+    private func press(_ key: KeyPad.Key, at point: CGPoint?) {
         reconcileTypingDocument()
         switch key {
         case .letter(let c):
-            guard !zh else { return timed { insert(composer.type(c)) } }
+            guard !zh else { return timed { composer.type(c, at: point) } }
             insert(shift ? c.uppercased() : String(c))
             if shift {
                 shift = false
                 render()
             }
-        case .digit(let c): timed { insert(composer.type(c)) }
-        case .one: timed { composer.one() }
         case .text(let s): commitThen(s)
         case .enter:
             if zh, composer.isComposing { timed { insert(composer.commitRaw()) } } else if returnKey.enabled { insert("\n") }
-        case .newline: commitThen("\n")
-        case .retype: if composer.isComposing { timed { composer.clear() } }
         case .shift:
             shift.toggle()
             render()
@@ -1552,7 +1541,7 @@ final class KeyboardViewController: UIInputViewController {
         if blank { sender.setTitle(nil, for: .normal) }
         cursorBlank = blank
         cursorKey = sender
-        dimmedNow = mode == .type ? [top, keypad.sideList] + keypad.keys.filter { $0 !== sender } : dimmed
+        dimmedNow = mode == .type ? [top] + keypad.keys.filter { $0 !== sender } : dimmed
         dimmedNow.forEach { $0.alpha = 0.35 }
         // 顶栏让位给提示，结束时随 dimmedNow 一起恢复
         top.alpha = 0
@@ -1588,7 +1577,7 @@ final class KeyboardViewController: UIInputViewController {
         dimmedNow.forEach { $0.alpha = 1 }
         dimmedNow = []
         cursorTip.isHidden = true
-        if mode == .type { keypad.update(composing: zh && composer.isComposing, pinyin: zh ? composer.pinyinOptions : []) }
+        if mode == .type { keypad.update(composing: zh && composer.isComposing) }
     }
 
     // MARK: 删除键：按住连删，上滑清空（组字中清拼音）

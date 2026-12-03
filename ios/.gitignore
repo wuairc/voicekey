@@ -1,9 +1,6 @@
 build/
 VoiceKeyCore/rust/target/
 VoiceKeyCore/VoiceKeyCoreFFI.xcframework/
-Pinyin/.cache/
-Pinyin/RimeFFI.xcframework/
-Pinyin/Sources/Pinyin/RimeData/
 .swiftpm/
 *.xcodeproj/
 DerivedData/

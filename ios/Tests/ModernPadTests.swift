@@ -127,7 +127,7 @@ final class ModernPadTests: XCTestCase {
     func testNumberPageToggleSwitchesStyleAndReports() throws {
         let p = pad(page: .num)
         var reported: [Bool] = []
-        p.onNumGrid = { reported.append($0) }
+        p.persistNumGrid = { reported.append($0) }
         _ = try key(p, "#+=")
         try key(p, "切到九宫格数字").activate?()
         XCTAssertEqual(reported, [true])
@@ -268,37 +268,36 @@ final class ModernPadTests: XCTestCase {
 
     // MARK: 与控制器的衔接
 
-    /// 26 键走新按键区，九宫格仍走原按键区
-    func testTypingPadRoutesByLayout() throws {
-        let pad = TypingPad(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
-        pad.set(KeyPad.Spec())
-        XCTAssertTrue(pad.keys.contains { $0.accessibilityLabel == "，" })
-        XCTAssertTrue(pad.keys.contains { $0.accessibilityLabel == "'" })
-        pad.set(KeyPad.Spec(t9: true, globe: false))
-        XCTAssertTrue(pad.keys.contains { $0.accessibilityLabel == "2" })
-        XCTAssertNil(pad.keys.first { $0.accessibilityLabel == "，" })
-        // 回调两边都接上了
-        var received: [KeyPad.Key] = []
-        pad.onKey = { received.append($0) }
-        pad.set(KeyPad.Spec())
-        pad.keys.first { $0.accessibilityLabel == "，" }?.activate?()
-        pad.set(KeyPad.Spec(t9: true, globe: false))
-        pad.keys.first { $0.accessibilityLabel == "2" }?.activate?()
-        XCTAssertEqual(received.count, 2)
+    /// 数字页样式跟着主 App 的设置：设置里选了九宫格，按 123 就直接是九宫格
+    func testNumberPageStyleFollowsSetting() throws {
+        let defaults = UserDefaults.standard
+        let old = defaults.data(forKey: "typing")
+        defer {
+            if let old { defaults.set(old, forKey: "typing") } else { defaults.removeObject(forKey: "typing") }
+        }
+        var p = TypingPrefs()
+        p.numGrid = true
+        defaults.set(try JSONEncoder().encode(p), forKey: "typing")
+        let pad = ModernPad(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
+        pad.set(KeyPad.Spec(page: .num))
+        pad.layoutIfNeeded()
+        _ = try key(pad, "切到单排数字")
+        XCTAssertTrue(pad.grid)
+        XCTAssertGreaterThan(try key(pad, "5").frame.width, 60)
     }
 
     func testSpaceTitleAndReturnKeyFollowState() throws {
         let p = pad()
         let space = try key(p, "空格")
         XCTAssertEqual(space.title(for: .normal), "空格")
-        p.update(composing: true, pinyin: [])
+        p.update(composing: true)
         XCTAssertEqual(space.title(for: .normal), "首选词")
-        p.update(composing: false, pinyin: [])
+        p.update(composing: false)
         p.returnKey = KeyPad.ReturnKey(title: "发送", accent: true)
         let enter = try XCTUnwrap(p.keys.first { $0.accessibilityIdentifier == "换行" })
         XCTAssertEqual(enter.title(for: .normal), "发送")
         XCTAssertEqual(enter.style, .enter)
-        p.update(composing: true, pinyin: [])
+        p.update(composing: true)
         XCTAssertEqual(enter.title(for: .normal), "确认")
     }
 }
