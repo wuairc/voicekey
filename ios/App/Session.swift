@@ -20,13 +20,15 @@ final class SessionManager: ObservableObject {
         didSet { if config != oldValue { config.save(); publish() } }
     }
 
-    /// 测试用：-idlesec N 覆盖闲置秒数
+    /// 测试用：-idlesec N 覆盖常开麦闲置秒数，-pipidlesec N 覆盖画中画闲置秒数
     private let idleOverride = Launch.double("-idlesec")
+    private let pipIdleOverride = Launch.double("-pipidlesec")
     var idleSeconds: Double { idleOverride ?? Double(config.idleMinutes * 60) }
+    var pipSeconds: Double { pipIdleOverride ?? Double(config.pipTimeout * 60) }
     var expiresAt: Double? {
         guard active else { return nil }
         let busy = utt.map { $0.phase == .recording || $0.phase == .finalizing } ?? false
-        return Idle.expiry(lastActivity: lastActivity, seconds: idleSeconds, standby: standby, busy: busy, now: VK.now)
+        return Idle.expiry(lastActivity: lastActivity, seconds: idleSeconds, pipSeconds: pipSeconds, standby: standby, busy: busy, now: VK.now)
     }
 
     private let launch = UUID().uuidString
@@ -429,10 +431,8 @@ final class SessionManager: ObservableObject {
         for c in cmds {
             ackSeq = c.seq
             if VK.now - c.at > 30 {
-                Bus.log("cmd #\(c.seq) \(c.op.rawValue) stale, skipped")
                 continue
             }
-            Bus.log("cmd #\(c.seq) \(c.op.rawValue) utt=\(c.utt.map(String.init) ?? "-") state=\(UIApplication.shared.applicationState.rawValue)")
             handle(c)
         }
         publish()
@@ -519,7 +519,7 @@ final class SessionManager: ObservableObject {
         u.phase = .recording
         u.stopReason = nil
         levelTimer?.invalidate()
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.publish() }
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.publish(force: false) }
         publish()
     }
 
@@ -721,7 +721,14 @@ final class SessionManager: ObservableObject {
 
     // MARK: 状态
 
-    private func publish() {
+    private let busQueue = DispatchQueue(label: "do.j3.voicekey.bus", qos: .userInitiated)
+    private var lastPublishAt = 0.0
+
+    /// force = false 时按 0.35s 节流：录音电平 0.1s 刷新，但键盘 0.5s 才轮询一次，没必要每次都写钥匙串
+    private func publish(force: Bool = true) {
+        let now = VK.now
+        if !force, now - lastPublishAt < 0.35 { return }
+        lastPublishAt = now
         lock.lock()
         let lv = level
         lock.unlock()
@@ -731,8 +738,11 @@ final class SessionManager: ObservableObject {
                            interrupted: interrupted, endReason: active ? nil : endReason, endedAt: active ? nil : endedAt,
                            standby: standby),
             utterance: utt?.wire(level: min(1, lv * 8)))
-        Bus.write(s, VK.File.state)
-        Bus.post(VK.Note.state)
+        // 钥匙串/剪贴板写是同步 IO，放主线程会在录音电平 10Hz 刷新时拖慢界面
+        busQueue.async {
+            Bus.write(s, VK.File.state)
+            Bus.post(VK.Note.state)
+        }
     }
 
     /// 识别错误原文只进日志，界面只给简短原因

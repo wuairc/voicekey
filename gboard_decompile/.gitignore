@@ -1,0 +1,16 @@
+# 本目录的「原始制品」与「反编译中间产物」体积很大（合计约 500 MB），
+# 默认不入库；它们都可以由 source_apk/*.apkm + 05_experiments/scripts 里的命令重新生成。
+# 需要强制入库时用 git add -f。
+
+# 原始 APK 与拆包产物
+source_apk/*.apkm
+source_apk/*.apk
+00_artifact/
+
+# jadx 大批量输出（2 万余个 .java / 9 千余个资源）
+02_decompile/java/
+02_decompile/resources/
+
+# 临时文件
+*.log
+.DS_Store

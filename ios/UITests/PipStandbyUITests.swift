@@ -30,41 +30,33 @@ final class PipStandbyUITests: XCTestCase {
         add(a)
     }
 
-    /// 开会话（小窗）→ 在引导「试一试」里切到 VoiceKey 键盘 → 切到备忘录新建一条
+    /// 开会话（小窗）→ 在备忘录里切到 VoiceKey 键盘（-onboarded 是跳过引导，App 里没有输入框）
     private func standby(_ extra: [String] = []) {
-        app.launchArguments = ["-onboarded", "NO", "-typing", "26", "-standby", "pip", "-arm", "-fakemic", "-enable", "a", "-multi", "0"] + extra
+        app.launchArguments = ["-onboarded", "-typing", "26", "-standby", "pip", "-arm", "-fakemic", "-enable", "a", "-multi", "0"] + extra
         app.launch()
-        func tapIf(_ l: String) -> Bool {
-            let b = app.buttons[l]
-            guard b.waitForExistence(timeout: 1.5), b.isEnabled else { return false }
-            // 小窗可能盖住按钮，点没被盖住的地方
-            let f = b.frame, p = pip ?? .zero
-            let dx = ([0.5, 0.05, 0.95] as [CGFloat]).first { !p.contains(CGPoint(x: f.minX + f.width * $0, y: f.midY)) } ?? 0.5
-            b.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
-            return true
-        }
-        for _ in 0..<12 {
-            if tapIf("去试一试") { break }
-            if !(tapIf("开始设置（约 1 分钟）") || tapIf("下一步") || tapIf("稍后再说")) { sleep(1) }
-        }
-        let amic = app.buttons["语音输入"]
-        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
-        app.showVoiceKey(amic)
-        XCTAssertTrue(app.staticTexts["语音就绪"].waitForExistence(timeout: 8), "会话没开好")
+        // 会话开好（画中画待命）再走
+        XCTAssertTrue(app.staticTexts["画中画待命"].waitForExistence(timeout: 12), "会话没开好")
         shot("app")
         notes.launch()
         // 登了 iCloud 时停在文件夹列表，新建会先弹账户选择；先进「我的iPhone」的备忘录文件夹
         if notes.navigationBars["文件夹"].waitForExistence(timeout: 2) {
             notes.cells.matching(NSPredicate(format: "label == '备忘录'")).allElementsBoundByIndex.last?.tap()
         }
-        let compose = notes.buttons.matching(NSPredicate(format: "label == '新备忘录' OR label CONTAINS '新建'")).firstMatch
-        XCTAssertTrue(compose.waitForExistence(timeout: 5))
-        if compose.isEnabled { compose.tap() } else { field.tap() }
+        // 已经有打开的笔记就直接用，否则新建
+        if !field.waitForExistence(timeout: 3) {
+            let compose = notes.buttons.matching(NSPredicate(
+                format: "label IN {'新备忘录', 'Compose', '新建备忘录'} OR label CONTAINS '新建'")).firstMatch
+            if compose.waitForExistence(timeout: 4), compose.isEnabled { compose.tap() }
+            if !field.waitForExistence(timeout: 3), notes.cells.firstMatch.waitForExistence(timeout: 2) {
+                notes.cells.firstMatch.tap()
+            }
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 6), "没打开备忘录")
         if !notes.keyboards.firstMatch.waitForExistence(timeout: 3) { field.tap() }
         _ = notes.keyboards.firstMatch.waitForExistence(timeout: 5)
         notes.showVoiceKey(mic)
         XCTAssertTrue(mic.exists, "备忘录里没找到 VoiceKey 键盘")
-        XCTAssertTrue(notes.staticTexts["语音就绪"].waitForExistence(timeout: 5), "画中画待机时应是实心麦克风")
+        XCTAssertTrue(notes.staticTexts["语音就绪"].waitForExistence(timeout: 8), "画中画待机时应是实心麦克风")
         shot("standby")
     }
 
@@ -207,15 +199,38 @@ final class PipStandbyUITests: XCTestCase {
     }
 
     /// 超过原闲置时长仍待命，无到期提醒；手动结束仍关闭画中画
-    func testIdleDoesNotEndPipButManualEndDoes() {
-        standby(["-idlesec", "40"])
+    /// 画中画闲置：到期前键盘提醒、说话自动续期、续期后到点结束、结束原因 idle
+    func testPipIdleReminderAndRenew() {
+        standby(["-pipidlesec", "40"])
         XCTAssertNotNil(pip)
-        let notice = notes.staticTexts.matching(NSPredicate(format: "label CONTAINS '后结束'"))
-        for _ in 0..<60 {
-            XCTAssertTrue(ready.exists, "超过原闲置时长仍应待命")
-            XCTAssertFalse(notice.firstMatch.exists, "画中画不应显示闲置倒计时")
-            sleep(1)
-        }
+        let notice = notes.staticTexts.matching(NSPredicate(format: "label CONTAINS '自动续期'")).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 12), "到期前 30s 内应有键盘提醒")
+        sleep(2)
+        anyMic.tap()  // 开始说话
+        sleep(3)
+        anyMic.tap()  // 结束，回到待机（续期从结束时刻算）
+        sleep(30)     // 越过原来 40s 的到期点
+        XCTAssertNotNil(pip, "说话应自动续期，不该在原定 40s 结束时消失")
+        XCTAssertTrue(wait(40) { self.pip == nil }, "续期后到点应自动结束")
+        app.activate()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '长时间无操作'")).firstMatch
+            .waitForExistence(timeout: 8), "结束原因应为 idle")
+    }
+
+    /// 主 App 被杀后，键盘靠「状态变旧 → probe 超时」自动变空心，不会一直显示「语音就绪」
+    func testAliveCorrectionAfterAppKilled() {
+        standby(["-idlesec", "0"])
+        XCTAssertTrue(ready.waitForExistence(timeout: 8))
+        app.terminate()
+        let t0 = Date()
+        XCTAssertTrue(wait(12) { notes.staticTexts["点麦克风说话"].exists },
+                      "主 App 被杀后应在 probe 超时后变空心")
+        print("hollow after \(Date().timeIntervalSince(t0))s")
+    }
+
+    /// 手动结束会话也会关掉小窗
+    func testManualEndClosesPip() {
+        standby()
         XCTAssertNotNil(pip)
         app.activate()
         for _ in 0..<2 where !app.buttons["结束会话"].exists {

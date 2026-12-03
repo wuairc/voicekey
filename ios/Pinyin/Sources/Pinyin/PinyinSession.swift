@@ -1,13 +1,21 @@
 import Foundation
 import RimeFFI
 
-public enum PinyinLayout {
+public enum PinyinLayout: Hashable {
     /// 26 键全拼
     case qwerty
     /// 九宫格：输入数字 2–9，`'` 分词
     case t9
+    /// 26 键双拼：每个音节两个字母；scheme 是方案 id（flypy/zrm/mspy/abc/ziguang/jiajia/sogou）
+    case shuangpin(String)
 
-    var schema: String { self == .qwerty ? "vk_pinyin" : "vk_t9" }
+    var schema: String {
+        switch self {
+        case .qwerty: "vk_pinyin"
+        case .t9: "vk_t9"
+        case .shuangpin(let scheme): "vk_sp_\(scheme)"
+        }
+    }
 }
 
 public struct PinyinCandidate: Equatable {
@@ -63,11 +71,23 @@ public final class PinyinSession {
     private var sid: RimeSessionId { engine.session(&id, generation: &generation, schema: layout.schema) }
     private var fixSid: RimeSessionId { engine.session(&fixId, generation: &fixGeneration, schema: "vk_t9c") }
 
+    /// 每次输入前同步一次引擎开关（会话可能被重置/切方案，schema 的 switches 会把值刷回去）。
+    /// 只在值不同时才写：set_option 会触发重新翻译和消息通知，每键都写会明显变卡。
+    private func syncOptions() {
+        let sid = self.sid
+        guard let get = engine.api.get_option, let set = engine.api.set_option else { return }
+        let want: Int32 = engine.correction ? 1 : 0
+        let current: Int32 = "correction".withCString { get(sid, $0) }
+        guard current != want else { return }
+        "correction".withCString { set(sid, $0, want) }
+    }
+
     /// 按键：全拼收 a–z，九宫格收 2–9，两者都收 `'` 分词
     public func type(_ key: Character) {
+        syncOptions()
         let ok: Bool
         switch layout {
-        case .qwerty: ok = key.isASCII && (key.isLowercase || key == "'")
+        case .qwerty, .shuangpin(_): ok = key.isASCII && (key.isLowercase || key == "'")
         case .t9: ok = ("2"..."9").contains(key) || key == "'"
         }
         guard ok, !(key == "'" && (input.isEmpty || input.last == "'")) else { return }
@@ -246,7 +266,7 @@ public final class PinyinSession {
     private func mergeFixes() {
         merged = []; covered = 0
         let open = String(Array(input)[openStart...])
-        guard layout == .t9, !open.isEmpty else { return }
+        guard engine.correction, layout == .t9, !open.isEmpty else { return }
         let keys = Array(open)[...]
         var ctx = RimeContext()
         ctx.data_size = Int32(MemoryLayout<RimeContext>.size - MemoryLayout<Int32>.size)

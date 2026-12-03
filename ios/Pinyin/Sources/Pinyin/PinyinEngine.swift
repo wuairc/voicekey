@@ -15,6 +15,13 @@ public final class PinyinEngine {
     }
 
     let api = rime_get_api().pointee
+    /// 邻键纠错开关，随会话写入 Rime 的 correction option（后台写 / 主线程读，加锁）
+    private let correctionLock = NSLock()
+    private var correctionValue = true
+    public var correction: Bool {
+        get { correctionLock.lock(); defer { correctionLock.unlock() }; return correctionValue }
+        set { correctionLock.lock(); correctionValue = newValue; correctionLock.unlock() }
+    }
     public let userDirectory: URL
     public let version: String
     private var traits = RimeTraits()
@@ -64,6 +71,18 @@ public final class PinyinEngine {
         generation += 1
     }
 
+    /// 键盘收起时释放引擎：librime 的用户词典是 leveldb，会一直持有 LOCK 文件，
+    /// 扩展被挂起时 RunningBoard 会以 0xDEAD10CC 直接杀掉进程
+    public func finish() {
+        finalize()
+    }
+
+    /// 释放并清空单例，下次 start 会重新初始化
+    public static func shutdown() {
+        shared?.finish()
+        shared = nil
+    }
+
     /// 清除选词学习：关闭引擎、删除用户词典后重新初始化，已有会话下次操作时自动重建
     public func clearLearning() {
         finalize()
@@ -80,6 +99,9 @@ public final class PinyinEngine {
         if g != generation || id == 0 || api.find_session(id) == 0 {
             id = api.create_session()
             _ = api.select_schema(id, schema)
+            if let set = api.set_option {
+                "correction".withCString { set(id, $0, correction ? 1 : 0) }
+            }
             g = generation
         }
         return id

@@ -11,7 +11,36 @@ enum PinyinLoader {
     private(set) static var loadMs: Double?
 
     static func warm(_ layout: PinyinLayout) {
-        queue.async { _ = make(layout) }
+        queue.async {
+            suspended = false
+            _ = make(layout)
+        }
+    }
+
+    /// 邻键纠错开关：改变后丢掉现有会话，下一次输入按新设置建会话
+    static func setCorrection(_ on: Bool) {
+        queue.async {
+            guard desiredCorrection != on else { return }
+            desiredCorrection = on
+            sessions.removeAll()
+            engine?.correction = on
+        }
+    }
+
+    private static var desiredCorrection = true
+
+    /// 暂停后到下次 warm 之前拒绝新建引擎：收起键盘时 suspend 之后的同步访问
+    /// （syncMarked / render 都会问 composer）否则会立刻把引擎重新初始化、重新打开 leveldb
+    private static var suspended = false
+
+    /// 键盘收起时释放 Rime（关闭 leveldb 用户词典，避免扩展被挂起时还持有文件锁）
+    static func suspend() {
+        queue.async {
+            suspended = true
+            sessions.removeAll()
+            engine = nil
+            PinyinEngine.shutdown()
+        }
     }
 
     /// 主线程取会话；后台还没加载完就等它
@@ -20,11 +49,16 @@ enum PinyinLoader {
     }
 
     private static func make(_ layout: PinyinLayout) -> PinyinSession? {
+        guard !suspended else { return nil }
         if let s = sessions[layout] { return s }
         let t0 = CACurrentMediaTime()
         if engine == nil {
             do {
-                engine = try PinyinEngine.start(userDirectory: PinyinEngine.defaultUserDirectory)
+                let t = CACurrentMediaTime()
+                let e = try PinyinEngine.start(userDirectory: PinyinEngine.defaultUserDirectory)
+                e.correction = desiredCorrection
+                engine = e
+                Bus.log("pinyin init \(Int((CACurrentMediaTime() - t) * 1000))ms")
             } catch {
                 Bus.log("pinyin engine failed: \(error)")
                 return nil

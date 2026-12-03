@@ -1,0 +1,114 @@
+# 拼音加加双拼：键位与 preedit 取自 rime-ice 的 double_pinyin_jiajia，
+# 词库、用户词典、八股文模型与全拼方案共用（dictionary: vk，prism 单独一份）。
+schema:
+  schema_id: vk_sp_jiajia
+  name: 拼音加加双拼
+  version: "1"
+switches:
+  - name: correction
+    states: [关, 开]
+    reset: 1
+engine:
+  processors:
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - uniquifier
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  initials: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - derive/^([jqxy])u$/$1v/
+    - derive/^([aoe].*)$/o$1/
+    - xform/^([ae])(.*)$/$1$1$2/
+    - xform/iu$/Ⓝ/
+    - xform/[iu]a$/Ⓑ/
+    - xform/er$|ing$/Ⓠ/
+    - xform/[uv]an$/Ⓒ/
+    - xform/[uv]e$|uai$/Ⓧ/
+    - xform/^sh/Ⓘ/
+    - xform/^ch/Ⓤ/
+    - xform/^zh/Ⓥ/
+    - xform/uo$/Ⓞ/
+    - xform/[uv]n$/Ⓩ/
+    - xform/i?ong$/Ⓨ/
+    - xform/[iu]ang$/Ⓗ/
+    - xform/(.)en$/$1Ⓡ/
+    - xform/(.)eng$/$1Ⓣ/
+    - xform/(.)ang$/$1Ⓖ/
+    - xform/ian$/Ⓙ/
+    - xform/(.)an$/$1Ⓕ/
+    - xform/iao$/Ⓚ/
+    - xform/(.)ao$/$1Ⓓ/
+    - xform/(.)ai$/$1Ⓢ/
+    - xform/(.)ei$/$1Ⓦ/
+    - xform/ie$/Ⓜ/
+    - xform/ui$/Ⓥ/
+    - xform/(.)ou$/$1Ⓟ/
+    - xform/in$/Ⓛ/
+    - xlit/ⓆⓌⓇⓉⓎⓊⒾⓄⓅⓈⒹⒻⒼⒽⓂⒿⒸⓀⓁⓏⓍⓋⒷⓃ/qwrtyuiopsdfghmjcklzxvbn/
+    # - abbrev/^(.).+$/$1/  # 首字母简拼，开启后会导致 3 个字母时 kj'x 变成 k'jx 的问题
+translator:
+  dictionary: vk
+  prism: vk_sp_jiajia
+  enable_word_completion: true
+  enable_user_dict: true
+  enable_correction: true # 邻键纠错：用 QWERTY 邻接矩阵的容错匹配
+  contextual_suggestions: true # 八股文语言模型参与候选排序
+  max_homophones: 7
+  max_homographs: 7
+  preedit_format:
+    - xform/([aoe])(\w)/0$2/
+    - xform/([bpmnljqxy])l/$1𝐼𝑁/
+    - xform/(\w)t/$1𝐸𝑁𝐺/
+    - xform/(\w)n/$1𝐼𝑈/
+    - xform/([gkhvuirzcs])b/$1𝑈𝐴/
+    - xform/(\w)b/$1𝐼𝐴/
+    - xform/([dtnlgkhjqxyvuirzcs])c/$1𝑈𝐴𝑁/
+    - xform/0r/𝐸𝑅/
+    - xform/([dtgkhvuirzcs])v/$1𝑈𝐼/
+    - xform/(\w)v/$1𝑉/
+    - xform/([gkhvuirzcs])x/$1𝑈𝐴𝐼/
+    - xform/(\w)x/$1𝑉𝐸/
+    - xform/([dtnlgkhvuirzcs])o/$1𝑈𝑂/
+    - xform/(\w)z/$1𝑈𝑁/
+    - xform/([jqx])y/$1𝐼𝑂𝑁𝐺/
+    - xform/(\w)y/$1𝑂𝑁𝐺/
+    - xform/([jqxnlb])h/$1𝐼𝐴𝑁𝐺/
+    - xform/(\w)h/$1𝑈𝐴𝑁𝐺/
+    - xform/(\w)r/$1𝐸𝑁/
+    - xform/(\w)g/$1𝐴𝑁𝐺/
+    - xform/(\w)f/$1𝐴𝑁/
+    - xform/(\w)d/$1𝐴𝑂/
+    - xform/(\w)s/$1𝐴𝐼/
+    - xform/(\w)w/$1𝐸𝐼/
+    - xform/(\w)m/$1𝐼𝐸/
+    - xform/(\w)k/$1𝐼𝐴𝑂/
+    - xform/(\w)p/$1𝑂𝑈/
+    - xform/(\w)j/$1𝐼𝐴𝑁/
+    - xform/(0)q/$1𝐸𝑅/
+    - xform/(\w)q/$1𝐼𝑁𝐺/
+    - xform/0(\w)/$1/
+    - xlit/𝑄𝑊𝑅𝑇𝑌𝑈𝐼𝑂𝑃𝑆𝐷𝐹𝐺𝐻𝑀𝐽𝐶𝐾𝐿𝑍𝑋𝑉𝐵𝑁𝐴𝐸𝐼𝑂𝑈/qwrtyuiopsdfghmjcklzxvbnaeiou/
+    - "xform/(^|[ '])v/$1zh/"
+    - "xform/(^|[ '])u/$1ch/"
+    - "xform/(^|[ '])i/$1sh/"
+    - xform/([jqxy])v/$1u/
+    - xform/([nl])v/$1ü/
+    - xform/ü/v/  # ü 显示为 v
+    - xform/(?<=[A-Z])\s(?=[A-Z])//  # 消除大写字母之间的空格
+menu:
+  page_size: 20
+grammar:
+  language: zh-hans-t-essay-bgw
+  collocation_max_length: 4
+  collocation_min_length: 3

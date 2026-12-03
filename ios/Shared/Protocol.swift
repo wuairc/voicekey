@@ -3,7 +3,7 @@ import Foundation
 /// 主 App ⇄ 键盘协议 v2，字段与时序说明见 ios/PROTOCOL.md。时间一律为 Unix 秒（Double）
 enum VK {
     static let version = 2
-    static let keyboardBundleID = "do.j3.voicekey.ios.keyboard"
+    static let keyboardBundleID = "com.panic42.voicekey.keyboard"
     /// 键盘拉起主 App 开会话；source=keyboard 时主 App 提示用户点左上角返回
     static let sessionURL = URL(string: "voicekey://session?source=keyboard")!
 
@@ -28,6 +28,8 @@ enum VK {
         /// 最近一次 hotkey 请求及已响应的请求 ID
         static let hotkey = "hotkey.json"
         static let hotkeyAck = "hotkey-ack.json"
+        /// 键盘记录的最近复制内容
+        static let clipboard = "clipboard.json"
     }
 
     static var now: Double { Date().timeIntervalSince1970 }
@@ -57,8 +59,10 @@ struct Config: Codable, Equatable {
     var multi: Bool
     /// 单渠道时使用
     var defaultChannel: String
-    /// 常开麦无操作自动结束会话的分钟数，0 = 不自动；画中画不使用此设置
+    /// 常开麦无操作自动结束会话的分钟数，0 = 不自动
     var idleMinutes: Int
+    /// 画中画待机无操作自动结束的分钟数，0 = 不自动；缺省 30
+    var pipIdleMinutes: Int? = nil
     /// 多渠道候选默认选中上次上屏的渠道
     var lastPick: String?
     /// 多渠道候选各渠道上屏次数，次数多的排前
@@ -71,6 +75,9 @@ struct Config: Codable, Equatable {
     var silenceAuto: Bool? = nil
 
     static let idleChoices = [5, 10, 30, 0]
+    static let pipIdleChoices = [15, 30, 60, 0]
+    /// 画中画待机超时分钟数，0 = 不自动
+    var pipTimeout: Int { pipIdleMinutes ?? 30 }
     private static let doubao = Channel(id: "e", engine: "doubao", name: "豆包", on: false)
     private static let chatterfly = Channel(id: "f", engine: "chatterfly", name: "Chatterfly", on: false)
 
@@ -152,6 +159,27 @@ struct TypingPrefs: Codable, Equatable {
     var inlinePinyin = true
     /// 中文键盘用九宫格，否则 26 键全拼
     var t9 = false
+    /// 26 键用双拼（与 t9 互斥）
+    var shuangpin = false
+    /// 双拼方案
+    var shuangpinScheme = "flypy"
+    /// 允许在键盘上切换的输入方式（至少一个）
+    var useQwerty = true
+    var useShuangpin = true
+    var useT9 = true
+
+    /// 已开启的输入方式，按 全拼 → 双拼 → 九键 的顺序
+    var enabledModes: [String] {
+        var m: [String] = []
+        if useQwerty { m.append("qwerty") }
+        if useShuangpin { m.append("shuangpin") }
+        if useT9 { m.append("t9") }
+        return m
+    }
+    /// 26 键的 123 页用九宫格数字键盘（默认 10 键数字行，设置里可开）
+    var numGrid = false
+    /// 邻键纠错：打错相邻键/拼错字母时仍给出正确的词
+    var correction = true
     /// 键盘里显示按键耗时与内存（设置里可开，UITest 也读它）
     var metrics = false
     /// 按键震动（需允许完全访问）
@@ -162,6 +190,10 @@ struct TypingPrefs: Codable, Equatable {
     var qwerty = QwertyLayout()
     /// 键盘顶栏按钮顺序（Toolbar.all 的排列）
     var toolbar = Toolbar.all
+    /// 偏好结构版本，用于一次性迁移默认值（新用户直接是当前版本，只有老配置缺字段时才会小于当前值）
+    var prefsVersion = 1
+    /// 顶栏按钮版本：v2 起新增「表情」「剪贴板」，老配置补一次
+    var toolbarVersion = 2
 
     /// 键盘里切布局时默认布局跟着改（待定，用户可能改成只对本次生效）
     static let toggleSetsDefault = true
@@ -173,30 +205,97 @@ struct TypingPrefs: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         inlinePinyin = try c.decodeIfPresent(Bool.self, forKey: .inlinePinyin) ?? true
         t9 = try c.decodeIfPresent(Bool.self, forKey: .t9) ?? false
+        shuangpin = try c.decodeIfPresent(Bool.self, forKey: .shuangpin) ?? false
+        shuangpinScheme = try c.decodeIfPresent(String.self, forKey: .shuangpinScheme) ?? "flypy"
+        useQwerty = try c.decodeIfPresent(Bool.self, forKey: .useQwerty) ?? true
+        useShuangpin = try c.decodeIfPresent(Bool.self, forKey: .useShuangpin) ?? true
+        useT9 = try c.decodeIfPresent(Bool.self, forKey: .useT9) ?? true
+        numGrid = try c.decodeIfPresent(Bool.self, forKey: .numGrid) ?? false
+        correction = try c.decodeIfPresent(Bool.self, forKey: .correction) ?? true
+        if t9 { shuangpin = false }
         metrics = try c.decodeIfPresent(Bool.self, forKey: .metrics) ?? false
         haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         if let l = (try? c.decodeIfPresent(T9Layout.self, forKey: .t9Layout))??.migrated(), l.valid { t9Layout = l }
         if let l = try? c.decodeIfPresent(QwertyLayout.self, forKey: .qwerty), l.valid { qwerty = l }
-        if let t = try? c.decodeIfPresent([String].self, forKey: .toolbar), t.sorted() == Toolbar.all.sorted() { toolbar = t }
+        if let t = try? c.decodeIfPresent([String].self, forKey: .toolbar) {
+            // 允许删掉不用的按钮：只保留认识的 id，去重；旧配置（全量排列）照样有效
+            var seen = Set<String>()
+            toolbar = t.filter { Toolbar.all.contains($0) && seen.insert($0).inserted }
+        }
+        prefsVersion = try c.decodeIfPresent(Int.self, forKey: .prefsVersion) ?? 0
+        toolbarVersion = try c.decodeIfPresent(Int.self, forKey: .toolbarVersion) ?? 0
     }
 
     /// 有 App Group（主 App、开了完全访问的键盘）读共享设置，否则读本进程自己的副本
     static func load() -> TypingPrefs {
-        if let p = Bus.read(TypingPrefs.self, VK.File.typing) { return p }
-        guard let d = UserDefaults.standard.data(forKey: localKey) else { return TypingPrefs() }
-        return (try? JSONDecoder().decode(TypingPrefs.self, from: d)) ?? TypingPrefs()
+        var p: TypingPrefs
+        if let r = Bus.read(TypingPrefs.self, VK.File.typing) {
+            p = r
+        } else if let d = UserDefaults.standard.data(forKey: localKey),
+                  let r = try? JSONDecoder().decode(TypingPrefs.self, from: d) {
+            p = r
+        } else {
+            return TypingPrefs()
+        }
+        var changed = false
+        // v1：数字键盘默认从「九宫格」改回「26 键数字行」，老配置一次性重置，之后以用户设置为准
+        if p.prefsVersion < 1 {
+            p.numGrid = false
+            p.prefsVersion = 1
+            changed = true
+        }
+        // 顶栏 v2：老配置没有「表情」「剪贴板」按钮，按默认位置补一次；用户删掉的不会再加回来
+        if p.toolbarVersion < 2 {
+            for id in ["emoji", "clip"] where !p.toolbar.contains(id) {
+                guard let i = Toolbar.all.firstIndex(of: id) else { continue }
+                var at = 0
+                for prev in Toolbar.all[..<i].reversed() {
+                    if let j = p.toolbar.firstIndex(of: prev) { at = j + 1; break }
+                }
+                p.toolbar.insert(id, at: min(at, p.toolbar.count))
+            }
+            p.toolbarVersion = 2
+            changed = true
+        }
+        if changed { p.save() }
+        return p
     }
 
     func save() {
         Bus.write(self, VK.File.typing)
+        // 键盘扩展不写 UserDefaults（CFPreferences 会拿文件锁，挂起时同样可能被杀）
+        guard Bundle.main.bundleURL.pathExtension != "appex" else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.localKey)
+    }
+}
+
+/// 双拼方案（与 rime 的 vk_sp_<id> schema 对应）
+enum ShuangpinScheme: String, CaseIterable, Identifiable {
+    case flypy, zrm, mspy, abc, ziguang, jiajia, sogou
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .flypy: "小鹤"
+        case .zrm: "自然码"
+        case .mspy: "微软"
+        case .abc: "智能ABC"
+        case .ziguang: "紫光"
+        case .jiajia: "拼音加加"
+        case .sogou: "搜狗"
+        }
+    }
+
+    static func named(_ id: String) -> ShuangpinScheme {
+        ShuangpinScheme(rawValue: id) ?? .flypy
     }
 }
 
 /// 键盘顶栏：status（状态文字）占满中间，排在它前面的按钮靠左、后面的靠右。
 /// mic 在打字时是麦克风、语音时是「返回打字」
 enum Toolbar {
-    static let all = ["mic", "chip", "status", "layout", "recent", "gear"]
+    static let all = ["mic", "chip", "status", "layout", "emoji", "clip", "recent", "gear"]
 
     static func name(_ id: String) -> String {
         switch id {
@@ -204,6 +303,8 @@ enum Toolbar {
         case "chip": "渠道"
         case "status": "状态（中间留白）"
         case "layout": "26 · 九键"
+        case "emoji": "表情"
+        case "clip": "剪贴板"
         case "recent": "最近上屏"
         case "gear": "打开 VoiceKey"
         default: id
@@ -449,6 +550,9 @@ struct CommandQueue: Codable {
         q.cmds = Array(q.cmds.suffix(keep))
         Bus.write(q, VK.File.cmd)
         Bus.post(VK.Note.cmd)
+        // 后台通知偶尔会晚到或被合并，补两次信号；主 App 按 seq 去重，重复无副作用
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { Bus.post(VK.Note.cmd) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { Bus.post(VK.Note.cmd) }
         return seq
     }
 
@@ -484,7 +588,7 @@ struct LiveState: Codable, Equatable {
         var standby: Standby?
 
         /// 兼容旧版本留下的画中画到期时间，升级后也不再因闲置结束
-        var idleExpiry: Double? { standby == .pip ? nil : expiresAt }
+        var idleExpiry: Double? { expiresAt }
 
         /// 键盘点麦克风可直接开始说；否则跳主 App（画中画待机被打断时须回主 App 重开）
         var micReady: Bool { active && !(standby == .pip && interrupted) }
@@ -618,10 +722,11 @@ struct SilenceDetector {
 // MARK: - 闲置超时
 
 enum Idle {
-    /// 画中画或 seconds = 0 不自动结束；常开麦 busy（正在说或定稿中）时从现在算起
-    static func expiry(lastActivity: Double, seconds: Double, standby: Standby, busy: Bool, now: Double) -> Double? {
-        guard standby == .mic, seconds > 0 else { return nil }
-        return (busy ? now : lastActivity) + seconds
+    /// seconds / pipSeconds = 0 不自动结束；busy（正在说或定稿中）时从现在算起
+    static func expiry(lastActivity: Double, seconds: Double, pipSeconds: Double, standby: Standby, busy: Bool, now: Double) -> Double? {
+        let secs = standby == .pip ? pipSeconds : seconds
+        guard secs > 0 else { return nil }
+        return (busy ? now : lastActivity) + secs
     }
 }
 
@@ -689,6 +794,13 @@ extension HistoryItem {
                   channel: Config.renamed(try c.decode(String.self, forKey: .channel)),
                   at: try c.decode(Double.self, forKey: .at))
     }
+}
+
+/// 键盘记录的最近复制内容
+struct ClipboardItem: Codable, Equatable, Identifiable {
+    var id: String { "\(at)" }
+    var text: String
+    var at: Double
 }
 
 /// 键盘每次出现时写入；主 App 据此判断「允许完全访问」已开（没有完全访问键盘写不了 App Group）

@@ -4,6 +4,10 @@ schema:
   schema_id: vk_t9
   name: 九宫格
   version: "1"
+switches:
+  - name: correction
+    states: [关, 开]
+    reset: 1
 engine:
   processors:
     - speller

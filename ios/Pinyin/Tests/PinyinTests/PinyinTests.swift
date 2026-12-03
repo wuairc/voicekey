@@ -106,7 +106,8 @@ final class PinyinTests: XCTestCase {
     func testQwertyLearningAndClear() throws {
         let s = session(.qwerty, "shi")
         let original = try XCTUnwrap(s.candidates.first?.text)
-        let word = s.candidates[5].text
+        // 取第二位（词频接近首位）来验证学习能把它顶上来；取太靠后的生僻词本身词频太低，学两次也上不来
+        let word = s.candidates[1].text
         for _ in 0..<2 {
             s.clear(); "shi".forEach(s.type)
             XCTAssertEqual(s.select(try index(of: word, in: s)), word)
@@ -225,8 +226,12 @@ final class PinyinTests: XCTestCase {
     }
 
     func testPreedit() {
+        // 开着邻键纠错时 anh 被当成 ang 的近似拼写，pending 保持原样；关掉纠错才按音节拆
         let q = session(.qwerty, "xi'anh")
-        XCTAssertEqual(q.preedit.guess, ["xi", "an", "h"])
+        XCTAssertEqual(q.preedit.guess, ["xi", "anh"])
+        engine.correction = false
+        XCTAssertEqual(session(.qwerty, "xi'anh").preedit.guess, ["xi", "an", "h"])
+        engine.correction = true
         let t = session(.t9, "94664")
         XCTAssertEqual(T9.digits(t.preedit.guess.joined()), "94664", "\(t.preedit)")
         var syl = ["zhong", "guo"][...]
@@ -302,6 +307,99 @@ final class PinyinTests: XCTestCase {
         XCTAssertEqual(tokens, [.pick("ni"), .digits("64"), .separator, .digits("4"), .pick("hao")])
         XCTAssertEqual(T9Token.join(tokens), input)
         XCTAssertEqual(T9.digits("zhuang"), "948264")
+    }
+
+    // MARK: 双拼 / 邻键纠错
+
+    func testShuangpinNiHao() {
+        XCTAssertEqual(session(.shuangpin("flypy"), "nihc").candidates.first?.text, "你好")
+    }
+
+    func testShuangpinZhongGuo() {
+        XCTAssertEqual(session(.shuangpin("flypy"), "vsgo").candidates.first?.text, "中国")
+    }
+
+    /// 七个双拼方案都能建会话、出候选（de 的拼写在所有方案里都一样）
+    func testShuangpinSchemes() {
+        for scheme in ["flypy", "zrm", "mspy", "abc", "ziguang", "jiajia", "sogou"] {
+            let s = session(.shuangpin(scheme), "de")
+            XCTAssertTrue(s.candidates.prefix(5).contains { $0.text == "的" }, "\(scheme): \(s.candidates.prefix(6).map(\.text))")
+        }
+    }
+
+    /// ≤2 个字母（双拼单字）不跑纠错：hi 不该被纠成 ni
+    func testShortInputSkipsCorrection() {
+        let short = session(.shuangpin("flypy"), "hi")
+        XCTAssertFalse(short.candidates.contains { $0.text == "你" }, "\(short.candidates.map(\.text))")
+        let long = session(.shuangpin("flypy"), "hihc")
+        XCTAssertTrue(long.candidates.prefix(3).contains { $0.text == "你好" }, "\(long.candidates.prefix(6).map(\.text))")
+    }
+
+    /// 两字词按正确拼音打，首选必须是它自己（不能被纠错抢走）
+    func testTwoCharWordsFirstCandidate() {
+        let words: [(String, String)] = [
+            ("nihao", "你好"), ("zhongguo", "中国"), ("women", "我们"), ("shenme", "什么"),
+            ("shijian", "时间"), ("wenti", "问题"), ("xianzai", "现在"), ("zhidao", "知道"),
+            ("yinwei", "因为"), ("suoyi", "所以"), ("danshi", "但是"), ("ruguo", "如果"),
+            ("meiyou", "没有"), ("yige", "一个"), ("zhege", "这个"), ("shihou", "时候"),
+            ("gongzuo", "工作"), ("xuexi", "学习"), ("shenghuo", "生活"), ("pengyou", "朋友"),
+            ("xihuan", "喜欢"), ("kuaile", "快乐"), ("piaoliang", "漂亮"), ("shurufa", "输入法"),
+            ("jianpan", "键盘"), ("zhongwen", "中文"), ("pinyin", "拼音"), ("hanyu", "汉语"),
+        ]
+        for (code, word) in words {
+            let s = session(.qwerty, code)
+            XCTAssertEqual(s.candidates.first?.text, word, "\(code) 首选不是 \(word)：\(s.candidates.prefix(5).map(\.text))")
+        }
+    }
+
+    /// 两字词的邻键纠错仍然生效（短输入保留纠错）；拼写恰好是另一个生僻词时它会在前面，纠错词仍应在候选里
+    func testShortTypoStillCorrects() {
+        let s = session(.qwerty, "bihao")  // 想打 nihao，b 按成 n 的邻键
+        XCTAssertTrue(s.candidates.prefix(6).contains { $0.text == "你好" }, "\(s.candidates.prefix(6).map(\.text))")
+    }
+
+    /// 单音节精确输入不能被邻键纠错抢走首选（ji 的第一位曾经变成「一」，ni 变成「级」）
+    func testSingleSyllableExactBeatsCorrection() {
+        let ji = session(.qwerty, "ji")
+        XCTAssertNotEqual(ji.candidates.first?.text, "一", "\(ji.candidates.prefix(5).map(\.text))")
+        XCTAssertTrue(ji.candidates.prefix(3).contains { $0.text == "级" }, "\(ji.candidates.prefix(5).map(\.text))")
+        let ni = session(.qwerty, "ni")
+        XCTAssertNotEqual(ni.candidates.first?.text, "级", "\(ni.candidates.prefix(5).map(\.text))")
+        XCTAssertTrue(ni.candidates.prefix(3).contains { $0.text == "你" }, "\(ni.candidates.prefix(5).map(\.text))")
+    }
+
+    /// n 误按成 h（垂直邻键），hihc 要出「你好」，而且不出现整句乱拼（慢好 之类）
+    func testShuangpinNeighborCorrection() {
+        let s = session(.shuangpin("flypy"), "hihc")
+        let top = s.candidates.prefix(3).map(\.text)
+        XCTAssertTrue(top.contains("你好"), "\(s.candidates.prefix(6).map(\.text))")
+        XCTAssertFalse(s.candidates.prefix(3).contains { $0.text.count == 2 && $0.text.hasSuffix("好") && !["你好", "不好", "一号"].contains($0.text) },
+                       "不该出现非词的整句组合：\(s.candidates.prefix(6).map(\.text))")
+    }
+
+    /// 关掉纠错后不再出「你好」
+    func testCorrectionCanBeDisabled() {
+        engine.correction = false
+        defer { engine.correction = true }
+        let s = session(.shuangpin("flypy"), "hihc")
+        XCTAssertFalse(s.candidates.contains { $0.text == "你好" }, "\(s.candidates.prefix(6).map(\.text))")
+        // 九宫格纠错（mergeFixes）也受这个开关控制
+        let t = session(.t9, "5694")
+        XCTAssertNotEqual(t.candidates.first?.text, "可以", "\(t.candidates.prefix(6).map(\.text))")
+    }
+
+    /// 纠错开关后台写 / 主线程读的并发；配 `swift test --sanitize=thread` 检查数据竞争
+    func testCorrectionToggleUnderTyping() {
+        let e = engine!
+        let s = PinyinSession(engine: e, layout: .qwerty)
+        DispatchQueue.concurrentPerform(iterations: 2) { i in
+            if i == 0 {
+                for _ in 0..<2000 { e.correction.toggle() }
+            } else {
+                for _ in 0..<200 { s.type("n"); _ = s.candidates; s.clear() }
+            }
+        }
+        e.correction = true
     }
 
     func testOpenStart() {

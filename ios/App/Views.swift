@@ -137,11 +137,17 @@ struct SessionView: View {
                          : "会话期间一直开着麦克风，屏幕顶部持续显示录音指示。")
                 }
                 Section {
-                    if idleMode == .pip {
-                        LabeledContent("无操作自动结束", value: "不自动结束")
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("无操作自动结束")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("无操作自动结束")
+                        if idleMode == .pip {
+                            Picker("无操作自动结束", selection: Binding(
+                                get: { session.config.pipTimeout },
+                                set: { session.config.pipIdleMinutes = $0 }
+                            )) {
+                                ForEach(Config.pipIdleChoices, id: \.self) { Text($0 == 0 ? "不自动" : "\($0) 分钟").tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                        } else {
                             Picker("无操作自动结束", selection: $session.config.idleMinutes) {
                                 ForEach(Config.idleChoices, id: \.self) { Text($0 == 0 ? "不自动" : "\($0) 分钟").tag($0) }
                             }
@@ -150,7 +156,7 @@ struct SessionView: View {
                     }
                 } header: { Text("会话") } footer: {
                     Text(idleMode == .pip
-                         ? "画中画待机不因闲置自动结束；闲置时长仅适用于常开麦，原设置会保留。可手动结束会话，在多任务里划掉 VoiceKey 也会停止待命。"
+                         ? "画中画待机闲置这么久后自动结束会话、关掉小窗。说话会自动续期；设为「不自动」则需手动结束。"
                          : "结束会话后停止待命、关闭麦克风。快到时间时键盘里会提醒，说话会自动续期。")
                 }
                 Section {
@@ -619,13 +625,17 @@ struct ToolbarLayoutView: View {
         List {
             Section {
                 preview.listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-            } footer: { Text("拖动右侧把手调整顺序。「状态」占满中间：排在它上面的按钮靠左，下面的靠右。改完下次弹出键盘生效。") }
+            } footer: { Text("拖动右侧把手调整顺序，左滑或点红色减号删除。「状态」占满中间：排在它上面的按钮靠左，下面的靠右。改完下次弹出键盘生效。") }
             Section {
                 ForEach(typing.toolbar, id: \.self) { id in
                     Label(Toolbar.name(id), systemImage: Self.icon(id))
                 }
                 .onMove { from, to in
                     typing.toolbar.move(fromOffsets: from, toOffset: to)
+                    typing.save()
+                }
+                .onDelete { offsets in
+                    typing.toolbar.remove(atOffsets: offsets)
                     typing.save()
                 }
             }
@@ -674,6 +684,8 @@ struct ToolbarLayoutView: View {
         case "chip": "antenna.radiowaves.left.and.right"
         case "status": "arrow.left.and.right"
         case "layout": "keyboard"
+        case "emoji": "face.smiling"
+        case "clip": "doc.on.clipboard"
         case "recent": "clock.arrow.circlepath"
         default: "gearshape"
         }
@@ -774,6 +786,19 @@ struct SettingsView: View {
     @State private var typing = TypingPrefs.load()
     var reonboard: () -> Void
 
+    /// 至少保留一种输入方式；当前方式被关掉时切到第一个开启的
+    private func modesChanged() {
+        if typing.enabledModes.isEmpty {
+            typing.useQwerty = true
+        }
+        let current = typing.t9 ? "t9" : (typing.shuangpin ? "shuangpin" : "qwerty")
+        if !typing.enabledModes.contains(current), let first = typing.enabledModes.first {
+            typing.t9 = first == "t9"
+            typing.shuangpin = first == "shuangpin"
+        }
+        typing.save()
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -786,23 +811,41 @@ struct SettingsView: View {
                     }
                 } header: { Text("权限") }
                 Section {
+                    Toggle("全拼", isOn: $typing.useQwerty)
+                        .onChange(of: typing.useQwerty) { modesChanged() }
+                    Toggle("双拼", isOn: $typing.useShuangpin)
+                        .onChange(of: typing.useShuangpin) { modesChanged() }
+                    Toggle("九键", isOn: $typing.useT9)
+                        .onChange(of: typing.useT9) { modesChanged() }
+                    if typing.useShuangpin {
+                        Picker("双拼方案", selection: $typing.shuangpinScheme) {
+                            ForEach(ShuangpinScheme.allCases) { Text($0.name).tag($0.rawValue) }
+                        }
+                        .onChange(of: typing.shuangpinScheme) { typing.save() }
+                    }
+                } header: { Text("输入方式") } footer: {
+                    Text("键盘上只在这些开启的方式之间切换（点顶栏的胶囊）。至少保留一种。")
+                }
+                Section {
                     Toggle("拼音显示在输入框里", isOn: $typing.inlinePinyin)
                         .onChange(of: typing.inlinePinyin) { typing.save() }
-                    Picker("中文键盘", selection: $typing.t9) {
-                        Text("26 键全拼").tag(false)
-                        Text("九宫格").tag(true)
-                    }
-                    .onChange(of: typing.t9) { typing.save() }
-                    if typing.t9 {
+                    if typing.useT9 {
                         NavigationLink("九宫格键位") { T9LayoutView(typing: $typing) }
                     }
                     NavigationLink("26 键键位") { QwertyLayoutView(typing: $typing) }
                     NavigationLink("顶栏按钮") { ToolbarLayoutView(typing: $typing) }
+                    Toggle("邻键纠错", isOn: $typing.correction)
+                        .onChange(of: typing.correction) { typing.save() }
+                    Picker("数字键盘", selection: $typing.numGrid) {
+                        Text("九宫格").tag(true)
+                        Text("26 键数字行").tag(false)
+                    }
+                    .onChange(of: typing.numGrid) { typing.save() }
                     Toggle("按键震动", isOn: $typing.haptics)
                         .onChange(of: typing.haptics) { typing.save() }
                     Toggle("显示按键耗时", isOn: $typing.metrics)
                         .onChange(of: typing.metrics) { typing.save() }
-                } header: { Text("键盘") } footer: { Text("键盘顶部「26 · 九键」随时切，切过就记住。九宫格和 26 键的功能键（删除、回车、123、中/英、空格等）可以拖动调整位置；顶栏按钮可以调整顺序。字母、数字键上滑输入角上的数字。按键震动需允许完全访问；按键耗时显示在键盘底部，排查卡顿用。") }
+                } header: { Text("键盘") } footer: { Text("键盘顶部胶囊在当前开启的输入方式之间切换，切过就记住。九宫格和 26 键的功能键（删除、回车、123、中/英、空格等）可以拖动调整位置；顶栏按钮可以调整顺序。字母、数字键上滑输入角上的数字。「邻键纠错」开启时，打错相邻键或拼错一两个字母也会把正确的词放进候选；「数字键盘」选九宫格时，26 键按 123 与九键一致。按键震动需允许完全访问；按键耗时显示在键盘底部，排查卡顿用。") }
                 Section("通用") {
                     Button("重新查看引导", action: reonboard)
                 }

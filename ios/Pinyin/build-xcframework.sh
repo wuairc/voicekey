@@ -6,7 +6,7 @@ source versions.env
 ROOT=$PWD
 CACHE=$ROOT/.cache
 OUT=RimeFFI.xcframework
-STAMP="$LIBRIME_COMMIT boost-$BOOST_VERSION $(shasum -a 256 build-xcframework.sh | cut -c1-16)"
+STAMP="$LIBRIME_COMMIT boost-$BOOST_VERSION $(shasum -a 256 build-xcframework.sh patches/rime-adjacency-correction.patch | cut -c1-16)"
 if [ "$(cat "$OUT/.stamp" 2>/dev/null)" = "$STAMP" ]; then exit 0; fi
 mkdir -p "$CACHE"
 
@@ -32,6 +32,10 @@ if [ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$LIBRIME_COMMIT" ]; then
     git -C "$SRC" submodule update -q --init --depth 1 deps/leveldb deps/marisa-trie deps/yaml-cpp deps/opencc
 fi
 
+# 无论是否刚 clone，都幂等地应用 QWERTY 邻接矩阵补丁（否则缓存里的旧源会让补丁悄悄失效）
+git -C "$SRC" checkout -q -- src/rime/dict/corrector.cc src/rime/gear/script_translator.cc src/rime/algo/syllabifier.cc
+git -C "$SRC" apply --whitespace=nowarn "$ROOT/patches/rime-adjacency-correction.patch"
+
 # librime-octagram（八股文语言模型插件）→ 合并编译进 librime 静态库
 OCT=$SRC/plugins/octagram
 if [ ! -f "$OCT/src/octagram.cc" ]; then
@@ -40,16 +44,21 @@ fi
 # octagram 依赖 utf8-cpp 与 darts-clone 头文件
 UTF8_INC=$CACHE/utfcpp-include
 mkdir -p "$UTF8_INC/utf8"
-cp -f /tmp/utfcpp-4.0.5/source/utf8.h "$UTF8_INC/"
-cp -f /tmp/utfcpp-4.0.5/source/utf8/*.h "$UTF8_INC/utf8/"
+# utfcpp 头文件：优先从 /tmp 的源码拷；没有就用缓存里的（/tmp 会被系统清理）
+if [ -f /tmp/utfcpp-4.0.5/source/utf8.h ]; then
+    cp -f /tmp/utfcpp-4.0.5/source/utf8.h "$UTF8_INC/"
+    cp -f /tmp/utfcpp-4.0.5/source/utf8/*.h "$UTF8_INC/utf8/" 2>/dev/null || true
+fi
+[ -f "$UTF8_INC/utf8.h" ] && [ -d "$UTF8_INC/utf8" ] || { echo "缺少 utfcpp 头文件（$UTF8_INC）"; exit 1; }
 DARTS_INC=$(dirname "$(find "$SRC/deps/opencc" -name darts.h | head -1)")
 
 # build <slice> <sysroot> <archs>
 build() {
     local prefix=$CACHE/out/$1 work=$CACHE/build/$1
+    local system=${4:-iOS} deploy=${5:-17.0}
     local common=(
-        -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$3"
-        -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG -ffile-prefix-map=$HOME=~" -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG -ffile-prefix-map=$HOME=~" -DCMAKE_MACOSX_BUNDLE=OFF
+        -G Ninja -DCMAKE_SYSTEM_NAME="$system" -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES="$3"
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG -ffile-prefix-map=$HOME=~" -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG -ffile-prefix-map=$HOME=~" -DCMAKE_MACOSX_BUNDLE=OFF
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF
         -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_FIND_ROOT_PATH="$prefix"
         -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY
@@ -72,6 +81,8 @@ build() {
 }
 build ios iphoneos arm64
 build sim iphonesimulator "arm64;x86_64"
+# macOS slice 只给 `swift test` 用（iOS 包不用）
+build mac macosx arm64 Darwin 13.0
 
 # 头文件放进 RimeFFI/ 子目录，免得和 VoiceKeyCoreFFI 的 include/module.modulemap 撞名
 HDR=$CACHE/include
@@ -82,6 +93,7 @@ rm -rf "$OUT"
 xcodebuild -create-xcframework \
     -library "$CACHE/out/ios/librime.a" -headers "$HDR" \
     -library "$CACHE/out/sim/librime.a" -headers "$HDR" \
+    -library "$CACHE/out/mac/librime.a" -headers "$HDR" \
     -output "$OUT" >/dev/null
 echo "$STAMP" > "$OUT/.stamp"
 echo "$OUT ($LIBRIME_VERSION)"

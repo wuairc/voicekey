@@ -1,0 +1,4 @@
+[env]
+# 只在桌面端（从 app/ 构建）设置：macOS 27 的 ld 在设置该变量时会生成损坏的
+# proc-macro dylib，iOS 交叉编译（从 ios/ 构建）因此不能继承这一项。
+MACOSX_DEPLOYMENT_TARGET = "13.0"

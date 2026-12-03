@@ -18,6 +18,9 @@ final class PiPStandby: NSObject {
     private let display = AVSampleBufferDisplayLayer()
     private let host = UIView(frame: CGRect(x: 0, y: 0, width: 369, height: 369.0 / 4680))
     private var controller: AVPictureInPictureController?
+    /// 先试视频通话式画中画：系统不给它加播放/±10 秒控件；不支持再退回原来的视频层方案
+    private var callMode = true
+    private var callVC: AVPictureInPictureVideoCallViewController?
     private var possible: KVOToken?
     private var rendering: KVOToken?
     private var deadline: DispatchWorkItem?
@@ -79,7 +82,17 @@ final class PiPStandby: NSObject {
         startSource = source
         if controller == nil {
             controllerGeneration += 1
-            let c = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: display, playbackDelegate: self))
+            let c: AVPictureInPictureController
+            if callMode {
+                let vc = AVPictureInPictureVideoCallViewController()
+                vc.view.backgroundColor = .clear
+                vc.view.isUserInteractionEnabled = false
+                vc.preferredContentSize = CGSize(width: 4000, height: 1)
+                callVC = vc
+                c = AVPictureInPictureController(contentSource: .init(activeVideoCallSourceView: host, contentViewController: vc))
+            } else {
+                c = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: display, playbackDelegate: self))
+            }
             c.delegate = self
             c.canStartPictureInPictureAutomaticallyFromInline = false
             c.requiresLinearPlayback = true
@@ -87,17 +100,23 @@ final class PiPStandby: NSObject {
             possible = KVOToken(c, "pictureInPicturePossible") { [weak self] in
                 DispatchQueue.main.async { self?.kick() }
             }
-            rendering = KVOToken(display, "status") { [weak self] in
-                DispatchQueue.main.async { self?.kick() }
+            if !callMode {
+                rendering = KVOToken(display, "status") { [weak self] in
+                    DispatchQueue.main.async { self?.kick() }
+                }
             }
         }
-        draw()
+        if !callMode { draw() }
         pending = true
         deadline?.cancel()
         let d = DispatchWorkItem { [weak self] in
             guard let self, self.pending else { return }
-            let reason = "start timeout possible=\(self.controller?.isPictureInPicturePossible ?? false) status=\(self.display.status.rawValue)"
+            let reason = "start timeout possible=\(self.controller?.isPictureInPicturePossible ?? false) status=\(self.display.status.rawValue) call=\(self.callMode)"
             self.diagnose("start.timeout")
+            if self.callMode {
+                self.fallBackToSample("timeout")
+                return
+            }
             self.stop()
             self.onFailed?(reason)
         }
@@ -119,15 +138,39 @@ final class PiPStandby: NSObject {
         controller?.canStartPictureInPictureAutomaticallyFromInline = false
         controller?.stopPictureInPicture()
         controller = nil
+        callVC = nil
         running = false
         restoring = false
         display.flushAndRemoveImage()
         host.removeFromSuperview()
     }
 
+    /// 视频通话画中画起不来：换回视频层方案再试一次
+    private func fallBackToSample(_ why: String) {
+        guard callMode, wanted else { return }
+        Bus.log("pip: call mode unavailable (\(why)), fallback")
+        callMode = false
+        pending = false
+        deadline?.cancel()
+        deadline = nil
+        retry?.cancel()
+        retry = nil
+        controller?.delegate = nil
+        controller?.stopPictureInPicture()
+        controller = nil
+        possible = nil
+        rendering = nil
+        callVC = nil
+        running = false
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.wanted, !self.running else { return }
+            self.start(source: "fallback")
+        }
+    }
+
     private func kick() {
         guard pending, let c = controller, !c.isPictureInPictureActive else { return }
-        let ready = display.status == .rendering
+        let ready = callMode ? (host.window != nil) : display.status == .rendering
         c.canStartPictureInPictureAutomaticallyFromInline = ready
         // KVO 不重复发起启动；仍保留定时重试，rendering 后也可能静默失败而没有 delegate 回调
         guard retry == nil else { return }
@@ -142,7 +185,7 @@ final class PiPStandby: NSObject {
         // 从键盘跳过来时 App 还在 inactive，这时开会报 -1001，等 active 再开
         if ready, c.isPictureInPicturePossible, UIApplication.shared.applicationState == .active {
             diagnose("start.api")
-            Bus.log("pip: start status=\(display.status.rawValue) size=\(display.bounds.size)")
+            Bus.log("pip: start call=\(callMode) status=\(display.status.rawValue) size=\(host.bounds.size)")
             c.startPictureInPicture()
         }
     }
@@ -236,6 +279,10 @@ extension PiPStandby: AVPictureInPictureControllerDelegate {
         Bus.log("pip: failed to start \(e.domain) \(e.code) \(e.localizedDescription)")
         running = false
         guard wanted else { return }
+        if callMode {
+            fallBackToSample("error \(e.domain) \(e.code)")
+            return
+        }
         // pending 时由 retry 重试，避免失败回调同步重入 start
         if !pending, UIApplication.shared.applicationState == .background {
             onLost?("auto start failed \(e.domain) \(e.code)")

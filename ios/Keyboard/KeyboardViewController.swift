@@ -11,11 +11,12 @@ final class KeyboardViewController: UIInputViewController {
     private let typingButton = UIButton(type: .custom)
     private let layoutButton = UIButton(type: .system)
     /// layoutButton 当前标题对应的布局，避免每次按键重建富文本
-    private var layoutTitleT9: Bool?
+    private var layoutTitleMode: String?
     private let compBar = CompBar()
     private let content = UIView()
     private let voiceBox = UIStackView()
-    private let keypad = KeyPad()
+    /// 26 键走新设计的按键区（KeyboardV2），九宫格仍走原 KeyPad
+    private let keypad = TypingPad()
     /// 语音模式底排的 🌐；系统已在键盘下方提供时隐藏
     private let voiceGlobe = KeyButton(symbol: "globe", style: .fn)
     /// 语音模式底排的换行键，标题同打字键盘随 returnKeyType 变
@@ -111,6 +112,8 @@ final class KeyboardViewController: UIInputViewController {
     private var lastPhase: LiveState.Phase?
     private var notice: Notice?
     private var ticker: Timer?
+    /// 状态读不到时的重读次数，发 ping 后重置
+    private var retryLoad = 0
     private var repeatTimer: Timer?
     private var spaceHold: Timer?
     private var spaceX: CGFloat = 0
@@ -164,8 +167,9 @@ final class KeyboardViewController: UIInputViewController {
         }
         notice = nil
         prefs = TypingPrefs.load()
+        PinyinLoader.setCorrection(prefs.correction)
         applyToolbar()
-        composer.layout = prefs.t9 ? .t9 : .qwerty
+        composer.layout = Self.layout(for: prefs)
         composer.clear()
         marked = ""
         typingDocument = documentID
@@ -195,8 +199,10 @@ final class KeyboardViewController: UIInputViewController {
             if multi { CommandQueue.send(.close, utt: u.id) }
         }
         typer?.abandon()
-        reset()
+        // 先清组字（要用引擎），再释放；反过来会在暂停后重新初始化 Rime、重新打开 leveldb
         composer.clear()
+        PinyinLoader.suspend()
+        reset()
         syncMarked()
         expanded = false
         closeSheet()
@@ -252,7 +258,13 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: 与主 App 通信
 
     private func received() {
-        st = LiveState.load()
+        // 读不到（剪贴板写入/通知竞争）时保留上一次状态，别把界面闪成断开
+        if let s = LiveState.load() {
+            st = s
+        } else if retryLoad > 0 {
+            retryLoad -= 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.received() }
+        }
         alive = true
         lastHeard = now
         if let p = ping, let s = st, s.updatedAt >= p.at - 0.05 {
@@ -265,8 +277,52 @@ final class KeyboardViewController: UIInputViewController {
         render()
     }
 
+    /// 不依赖 Darwin 通知：每 0.5 秒主动读一次状态，只有内容变化才重绘。
+    /// 主 App 长时间待机后通知可能送不到键盘，这条兜底让麦克风不会一直空心。
+    private let pollQueue = DispatchQueue(label: "do.j3.voicekey.poll", qos: .userInitiated)
+    private var polling = false
+    private var pollMisses = 0
+    private var lastProbe = 0.0
+
+    /// 0.5s 轮询主 App 状态：读 LiveState 要过钥匙串（同步 IPC），放后台，别卡打字
+    private func pollState() {
+        guard visible, !polling else { return }
+        polling = true
+        pollQueue.async {
+            let s = LiveState.load()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.polling = false
+                guard let s else {
+                    // 连续读不到（主 App 被杀/挂起过久）就当断开，别一直显示「语音就绪」
+                    self.pollMisses += 1
+                    if self.pollMisses >= 6, self.alive {
+                        self.alive = false
+                        self.render()
+                    }
+                    return
+                }
+                self.pollMisses = 0
+                // 状态偏旧（主 App 可能已经挂了）时发一次 probe：主 App 活着会立刻回状态；
+                // 回不来则 sendPing 超时把 alive 置 false，顶栏不会一直显示「语音就绪」
+                if VK.now - s.updatedAt > 6, VK.now - self.lastProbe > 5, self.ping == nil {
+                    self.lastProbe = VK.now
+                    self.sendPing(.probe)
+                }
+                guard s.updatedAt != self.st?.updatedAt || s.launch != self.st?.launch else { return }
+                self.st = s
+                self.alive = true
+                self.lastHeard = self.now
+                self.follow()
+                self.render()
+            }
+        }
+    }
+
     private func sendPing(_ purpose: Purpose) {
         guard hasFullAccess else { return }
+        retryLoad = 4
+        Bus.log("kb ping \(purpose)")
         let at = now
         ping = (at, purpose)
         Bus.post(VK.Note.ping)
@@ -284,15 +340,17 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func startUtterance() {
+        Bus.log("kb start micOn=\(micOn) alive=\(alive) stAge=\(st.map { Int(now - $0.updatedAt) }.map(String.init) ?? "-")")
         reset()
         mySeq = CommandQueue.send(.start, silenceStop: config.silenceStop, tapAt: tapAt)
         startAt = now
     }
 
     private func tick() {
+        pollState()
         if utt != nil, ping == nil, now - lastHeard > 2.5 { sendPing(.watch) }
-        // 空闲时每 5 秒确认主 App 还活着；被杀后麦克风及时变空心
-        if utt == nil, mySeq == 0, ping == nil, alive, now - lastHeard > 5 { sendPing(.probe) }
+        // 空闲时确认主 App 还活着；没连上时也每 1.5 秒重试，避免第一次状态读丢后一直空心
+        if utt == nil, mySeq == 0, ping == nil, now - lastHeard > (alive ? 5 : 1.5) { sendPing(.probe) }
         if mySeq > 0, utt == nil, ping == nil, now - startAt > 3 {
             reset()
             show(.err, "VoiceKey 没有响应，请再点一次麦克风。")
@@ -551,6 +609,154 @@ final class KeyboardViewController: UIInputViewController {
         present(s)
     }
 
+    /// 剪贴板：系统粘贴控件（用户主动点，不弹「允许粘贴」）+ 最近粘贴过的内容
+    private func showClipboard() {
+        guard hasFullAccess else { return show(.err, "需要「允许完全访问」才能粘贴。") }
+        let s = SheetView(title: "剪贴板")
+        let cfg = UIPasteControl.Configuration()
+        cfg.displayMode = .iconAndLabel
+        cfg.baseBackgroundColor = Theme.surface
+        cfg.baseForegroundColor = Theme.accent
+        cfg.cornerRadius = 12
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        let paste = UIPasteControl(configuration: cfg)
+        paste.target = self
+        paste.accessibilityLabel = "粘贴"
+        paste.translatesAutoresizingMaskIntoConstraints = false
+        paste.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        s.section("从系统剪贴板粘贴")
+        s.group([paste])
+
+        let items = Bus.read([ClipboardItem].self, VK.File.clipboard) ?? []
+        if !items.isEmpty {
+            s.section("最近粘贴（点内容插入，右侧删除）")
+            let f = DateFormatter()
+            f.dateFormat = "MM-dd HH:mm"
+            s.group(items.prefix(20).map { item in
+                clipboardRow(item, when: f.string(from: Date(timeIntervalSince1970: item.at)))
+            })
+        }
+        present(s)
+    }
+
+    /// 一条最近粘贴：点左边插入，点右侧垃圾桶删掉
+    private func clipboardRow(_ item: ClipboardItem, when: String) -> UIView {
+        let cell = UIControl()
+        cell.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        cell.addAction(UIAction { [weak self] _ in
+            self?.textDocumentProxy.insertText(item.text)
+            self?.closeSheet()
+            self?.flash("已粘贴")
+        }, for: .touchUpInside)
+
+        let title = Theme.label(15, lines: 2)
+        title.text = item.text
+        let sub = Theme.label(12, Theme.fg3, lines: 1)
+        sub.text = when
+        let col = UIStackView(arrangedSubviews: [title, sub])
+        col.axis = .vertical
+        col.spacing = 2
+
+        let del = UIButton(type: .system)
+        del.setImage(Theme.symbol("trash", 15, .medium), for: .normal)
+        del.tintColor = Theme.fg3
+        del.accessibilityLabel = "删除这条"
+        del.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        del.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        del.addAction(UIAction { [weak self] _ in self?.deleteClipboard(item) }, for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [col, del])
+        row.spacing = 10
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: cell.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -8),
+        ])
+        return cell
+    }
+
+    private func deleteClipboard(_ item: ClipboardItem) {
+        var items = Bus.read([ClipboardItem].self, VK.File.clipboard) ?? []
+        items.removeAll { $0.text == item.text }
+        Bus.write(Array(items.prefix(20)), VK.File.clipboard)
+        showClipboard()
+    }
+
+    /// UIPasteControl 把剪贴板内容交给这里（系统代劳读取，不会弹「允许粘贴」）
+    override func paste(itemProviders: [NSItemProvider]) {
+        for provider in itemProviders where provider.canLoadObject(ofClass: NSString.self) {
+            provider.loadObject(ofClass: NSString.self) { [weak self] object, error in
+                guard let text = object as? String else { return }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.textDocumentProxy.insertText(text)
+                    let saved = self.rememberClipboard(text)
+                    self.closeSheet()
+                    self.flash(saved ? "已粘贴" : "已粘贴 · 超过 5000 字，未存入最近粘贴")
+                }
+            }
+        }
+    }
+
+    // MARK: 表情
+
+    /// 常见 emoji，按组排列
+    private static let emojiGroups: [(String, [String])] = [
+        ("常用", ["😀", "😄", "😁", "😆", "😂", "🤣", "😊", "😍", "🥰", "😘", "😎", "🤔", "😅", "😢", "😭", "😡", "👍", "👏", "🙏", "💪"]),
+        ("手势", ["👋", "🤚", "✋", "👌", "✌️", "🤞", "🙌", "👐", "🤲", "👊", "✊", "🫶", "🤝", "💅", "👀", "🧠"]),
+        ("心与符号", ["❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💞", "💓", "💗", "💖", "✨", "⭐️", "🔥", "💯", "✅", "❌"]),
+        ("动物", ["🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔"]),
+        ("食物", ["🍎", "🍊", "🍋", "🍉", "🍇", "🍓", "🍒", "🍑", "🥭", "🍍", "🍔", "🍟", "🍕", "🌭", "🍣", "🍜", "🍚", "🍰", "🍦", "☕️", "🍺"]),
+        ("活动", ["⚽️", "🏀", "🏈", "🎾", "🎮", "🎵", "🎉", "🎁", "📱", "💻", "⌚️", "📷", "💡", "🔑", "💰", "🎂"]),
+        ("自然", ["☀️", "🌙", "🌤", "☁️", "🌧", "⛈", "❄️", "🌈", "🌸", "🌹", "🌻", "🌴", "🍀", "🌊", "⛰", "🌋"]),
+        ("出行", ["🚗", "🚕", "🚌", "🚎", "🏎", "🚓", "🚑", "🚒", "🚲", "✈️", "🚀", "🚁", "⛵️", "🚄", "🚇", "🛵"]),
+    ]
+
+    private func showEmoji() {
+        let s = SheetView(title: "表情")
+        for (title, list) in Self.emojiGroups {
+            s.section(title)
+            var i = 0
+            while i < list.count {
+                let slice = list[i..<min(i + 8, list.count)]
+                let row = UIStackView(arrangedSubviews: slice.map { emojiButton($0) })
+                row.distribution = .fillEqually
+                row.spacing = 4
+                row.heightAnchor.constraint(equalToConstant: 42).isActive = true
+                s.group([row])
+                i += 8
+            }
+        }
+        present(s)
+    }
+
+    private func emojiButton(_ emoji: String) -> UIButton {
+        let b = UIButton(type: .system)
+        b.setTitle(emoji, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 26)
+        b.accessibilityLabel = emoji
+        b.addAction(UIAction { [weak self] _ in
+            self?.textDocumentProxy.insertText(emoji)
+        }, for: .touchUpInside)
+        return b
+    }
+
+    /// 记一条复制内容：去重、最新在前、最多 20 条；超过 5000 字不截断也不保存
+    @discardableResult
+    private func rememberClipboard(_ text: String) -> Bool {
+        guard text.count <= 5000 else { return false }
+        var items = Bus.read([ClipboardItem].self, VK.File.clipboard) ?? []
+        guard items.first?.text != text else { return true }
+        items.removeAll { $0.text == text }
+        items.insert(ClipboardItem(text: text, at: VK.now), at: 0)
+        Bus.write(Array(items.prefix(20)), VK.File.clipboard)
+        return true
+    }
+
     private func showHistory() {
         guard hasFullAccess else { return show(.err, "需要「允许完全访问」才能读取最近上屏。") }
         let items = Bus.read([HistoryItem].self, VK.File.history) ?? []
@@ -762,6 +968,8 @@ final class KeyboardViewController: UIInputViewController {
         chip.addSubview(chipDot)
         status.textAlignment = .center
         status.lineBreakMode = .byTruncatingTail
+        let emoji = iconButton("face.smiling", "表情") { [weak self] in self?.showEmoji() }
+        let clip = iconButton("doc.on.clipboard", "剪贴板") { [weak self] in self?.showClipboard() }
         let recent = iconButton("clock.arrow.circlepath", "最近上屏") { [weak self] in self?.showHistory() }
         let gear = iconButton("gearshape", "打开 VoiceKey") { [weak self] in self?.openApp() }
         // 打字时左上角麦克风进语音；语音时换成「返回打字」
@@ -778,9 +986,9 @@ final class KeyboardViewController: UIInputViewController {
         layoutButton.accessibilityLabel = "中文键盘布局"
         layoutButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            self.setLayout(t9: !self.prefs.t9)
+            self.cycleLayout()
         }, for: .touchUpInside)
-        toolViews = ["mic": [typeMic, typingButton], "chip": [chip], "status": [status], "layout": [layoutButton], "recent": [recent], "gear": [gear]]
+        toolViews = ["mic": [typeMic, typingButton], "chip": [chip], "status": [status], "layout": [layoutButton], "emoji": [emoji], "clip": [clip], "recent": [recent], "gear": [gear]]
         applyToolbar()
         top.spacing = 7
         top.alignment = .center
@@ -977,7 +1185,7 @@ final class KeyboardViewController: UIInputViewController {
     private func applyToolbar() {
         let order = prefs.toolbar.flatMap { toolViews[$0] ?? [] }
         guard top.arrangedSubviews != order else { return }
-        top.arrangedSubviews.forEach { top.removeArrangedSubview($0) }
+        top.arrangedSubviews.forEach { top.removeArrangedSubview($0); $0.removeFromSuperview() }
         top.addArrangedSubviews(order)
     }
 
@@ -1024,39 +1232,64 @@ final class KeyboardViewController: UIInputViewController {
         render()
     }
 
-    /// 键盘里切布局：同步改默认布局，下次打开沿用
-    private func setLayout(t9: Bool) {
+    /// 当前偏好对应的中文布局
+    private static func layout(for p: TypingPrefs) -> PinyinLayout {
+        p.t9 ? .t9 : (p.shuangpin ? .shuangpin(p.shuangpinScheme) : .qwerty)
+    }
+
+    /// 当前输入方式的标识
+    private func currentMode() -> String {
+        prefs.t9 ? "t9" : (prefs.shuangpin ? "shuangpin" : "qwerty")
+    }
+
+    private static func modeName(_ mode: String, _ p: TypingPrefs) -> String {
+        switch mode {
+        case "t9": "九键"
+        case "shuangpin": ShuangpinScheme.named(p.shuangpinScheme).name
+        default: "全拼"
+        }
+    }
+
+    /// 键盘里切布局：只在设置里开启的输入方式之间轮换，切过就记住
+    private func cycleLayout() {
+        let modes = prefs.enabledModes
+        guard modes.count > 1 else {
+            return flash("只开了一种输入方式，可在 VoiceKey › 设置 › 键盘 里开启更多")
+        }
+        let cur = currentMode()
+        let i = modes.firstIndex(of: cur) ?? 0
+        let next = modes[(i + 1) % modes.count]
         timed {
             composer.clear()
             expanded = false
             page = .abc
-            prefs.t9 = t9
+            prefs.t9 = next == "t9"
+            prefs.shuangpin = next == "shuangpin"
             if TypingPrefs.toggleSetsDefault { prefs.save() }
-            composer.layout = t9 ? .t9 : .qwerty
+            composer.layout = Self.layout(for: prefs)
         }
         PinyinLoader.warm(composer.layout)
-        flash(t9 ? "已切到九宫格 · 下次打开沿用" : "已切到 26 键 · 下次打开沿用")
+        flash("已切到\(Self.modeName(next, prefs)) · 下次打开沿用")
     }
 
     private func renderTyping() {
         let composing = zh && composer.isComposing
         if !composing { expanded = false }
-        keypad.set(KeyPad.Spec(t9: zh && prefs.t9, zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey, t9Layout: prefs.t9Layout, qwertyLayout: prefs.qwerty))
+        // 26 键（全拼/双拼）按 123 时用不用九宫格数字键盘
+        let numGrid = prefs.numGrid && page == .num
+        keypad.set(KeyPad.Spec(t9: zh && (prefs.t9 || numGrid), zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey, t9Layout: prefs.t9Layout, qwertyLayout: prefs.qwerty))
         if cursorKey == nil { keypad.update(composing: composing, pinyin: zh ? composer.pinyinOptions : []) }
         keypad.isHidden = expanded
         grid.isHidden = !expanded
         top.isHidden = composing
         compBar.isHidden = !composing
-        layoutButton.isHidden = !zh
-        if layoutTitleT9 != prefs.t9 {
-            layoutTitleT9 = prefs.t9
-            let on = [NSAttributedString.Key.font: UIFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.fg]
-            let off = [NSAttributedString.Key.font: UIFont.systemFont(ofSize: 13), .foregroundColor: Theme.fg3]
-            let title = NSMutableAttributedString(string: "26", attributes: prefs.t9 ? off : on)
-            title.append(NSAttributedString(string: " · ", attributes: off))
-            title.append(NSAttributedString(string: "九键", attributes: prefs.t9 ? on : off))
-            layoutButton.setAttributedTitle(title, for: .normal)
-            layoutButton.accessibilityValue = prefs.t9 ? "九宫格" : "26 键"
+        layoutButton.isHidden = !zh || prefs.enabledModes.count <= 1
+        let modeName = Self.modeName(currentMode(), prefs)
+        if layoutTitleMode != modeName {
+            layoutTitleMode = modeName
+            let attrs = [NSAttributedString.Key.font: UIFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.fg]
+            layoutButton.setAttributedTitle(NSAttributedString(string: modeName, attributes: attrs), for: .normal)
+            layoutButton.accessibilityValue = modeName
         }
         guard composing else { return gridSig = "" }
         let p = composer.preedit, cands = composer.candidates
@@ -1175,6 +1408,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 组字类按键：计时（引擎 / 刷新界面并布局），测试时显示到键盘上
+    /// 上次强制布局时的组字/展开状态：只有候选栏出现/收起、展开候选（键盘高度变化）才需要同步布局
+    private var laidOutComposing: Bool?
+    private var laidOutExpanded: Bool?
+
     private func timed(_ body: () -> Void) {
         reconcileTypingDocument()
         TypingStats.begin()
@@ -1182,7 +1419,12 @@ final class KeyboardViewController: UIInputViewController {
         syncMarked()
         TypingStats.engineDone()
         render()
-        view.layoutIfNeeded()
+        let composing = zh && composer.isComposing
+        if composing != laidOutComposing || expanded != laidOutExpanded {
+            laidOutComposing = composing
+            laidOutExpanded = expanded
+            view.layoutIfNeeded()
+        }
         TypingStats.end()
         if prefs.metrics { metricsLabel?.text = TypingStats.summary }
     }

@@ -4,3 +4,13 @@ build/
 /target/
 /dist/
 .DS_Store
+.omc/
+# WorkBuddy 会话记录
+.workbuddy/
+# GBoard 逆向：只提交分析笔记与脚本，反编译产物和 APK 不入库
+gboard_decompile/00_artifact/
+gboard_decompile/01_inventory/
+gboard_decompile/02_decompile/
+gboard_decompile/04_excerpts/
+gboard_decompile/source_apk/
+.cache/

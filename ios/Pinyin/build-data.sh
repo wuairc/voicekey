@@ -45,7 +45,7 @@ unzip -q -o "$CACHE/rime-ice-$RIME_ICE_TAG.zip" \
 DYLD_LIBRARY_PATH=$(dirname "$DEPLOYER")/../lib "$DEPLOYER" --build "$WORK" "$WORK" "$WORK/build" >/dev/null 2>&1
 
 rm -rf "$OUT" && mkdir -p "$OUT/build"
-for f in default.yaml vk_pinyin.schema.yaml vk_t9.schema.yaml vk_t9c.schema.yaml vk.table.bin vk.reverse.bin vk.prism.bin vk_t9.prism.bin vk_t9c.prism.bin; do
+for f in default.yaml vk_pinyin.schema.yaml vk_t9.schema.yaml vk_t9c.schema.yaml vk_sp_flypy.schema.yaml vk_sp_zrm.schema.yaml vk_sp_mspy.schema.yaml vk_sp_abc.schema.yaml vk_sp_ziguang.schema.yaml vk_sp_jiajia.schema.yaml vk_sp_sogou.schema.yaml vk.table.bin vk.reverse.bin vk.prism.bin vk_t9.prism.bin vk_t9c.prism.bin vk_sp_flypy.prism.bin vk_sp_zrm.prism.bin vk_sp_mspy.prism.bin vk_sp_abc.prism.bin vk_sp_ziguang.prism.bin vk_sp_jiajia.prism.bin vk_sp_sogou.prism.bin; do
     cp "$WORK/build/$f" "$OUT/build/"
 done
 # 八股文语言模型（octagram 插件从 shared_data_dir 加载 <language>.gram）

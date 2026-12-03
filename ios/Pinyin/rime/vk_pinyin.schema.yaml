@@ -2,6 +2,10 @@ schema:
   schema_id: vk_pinyin
   name: 全拼
   version: "2"
+switches:
+  - name: correction
+    states: [关, 开]
+    reset: 1
 engine:
   processors:
     - speller
