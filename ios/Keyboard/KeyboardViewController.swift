@@ -70,7 +70,8 @@ final class KeyboardViewController: UIInputViewController {
     private var prefs = TypingPrefs()
     private var zh = true
     private var page = KeyPad.Page.abc
-    private var shift = false
+    /// Shift：关 / 下一个字母大写 / 锁定大写（中文下也生效，用来直接打大写字母）
+    private var shift: KeyPad.Shift = .off
     /// 候选展开成网格
     private var expanded = false
     private var gridSig = ""
@@ -178,7 +179,7 @@ final class KeyboardViewController: UIInputViewController {
         PinyinLoader.warm(composer.mode)
         mode = .type
         page = .abc
-        shift = false
+        shift = .off
         expanded = false
         showMetrics()
         st = LiveState.load()
@@ -1137,6 +1138,7 @@ final class KeyboardViewController: UIInputViewController {
             return self.mode == .type && !self.composer.isComposing && self.cursorKey == nil
         }
         keypad.onFeedback = { [weak self] in self?.keyFeedback() }
+        keypad.onShiftHold = { [weak self] in self?.toggleShiftLock() }
         keypad.onKey = { [weak self] in self?.press($0, at: nil) }
         keypad.onTap = { [weak self] key, point in self?.press(key, at: point) }
         compBar.onPick = { [weak self] i in self?.pickCandidate(i) }
@@ -1278,7 +1280,7 @@ final class KeyboardViewController: UIInputViewController {
         let zhComposing = zh && composer.isComposing
         let composing = zhComposing || (!zh && composer.isEnglishTyping)
         if !composing { expanded = false }
-        keypad.set(KeyPad.Spec(zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey))
+        keypad.set(KeyPad.Spec(zh: zh, page: page, shift: shift, globe: needsInputModeSwitchKey))
         // 英文状态的空格键就是空格（不会把第一个联想上屏），不显示成「首选词」
         if cursorKey == nil { keypad.update(composing: zhComposing) }
         // 键位摆好后交给引擎：字母键的位置用来判断落点按到了哪个键的附近
@@ -1326,18 +1328,34 @@ final class KeyboardViewController: UIInputViewController {
         reconcileTypingDocument()
         switch key {
         case .letter(let c):
+            // Shift 激活：打大写英文字母。中文组字先上屏，英文状态继续给联想
+            if shift.active {
+                let upper = c.uppercased()
+                let once = shift == .once
+                if once { shift = .off }
+                timed {
+                    if zh {
+                        insert(composer.confirmAll() + upper)
+                        composer.clearEnglish()
+                    } else {
+                        insert(upper)
+                        composer.typeEnglish(c, at: point, capitalised: true)
+                    }
+                }
+                return
+            }
             guard !zh else { return timed { composer.type(c, at: point) } }
             // 英文状态：字母直接上屏，同时记下来给英文联想（补全、纠错）
-            let upper = shift
             timed {
-                insert(upper ? c.uppercased() : String(c))
-                composer.typeEnglish(c, at: point, capitalised: upper)
+                insert(String(c))
+                composer.typeEnglish(c, at: point, capitalised: false)
             }
-            if upper {
-                shift = false
-                render()
+        case .text(let s):
+            // 全拼的分词符：组字中打到 ' 时交给拼音会话切段，而不是上屏成标点
+            if zh, s == "'", composer.isComposing {
+                return timed { composer.type("'", at: nil) }
             }
-        case .text(let s): commitThen(s)
+            commitThen(s)
         case .enter:
             if zh, composer.isComposing {
                 timed { insert(composer.commitRaw()) }
@@ -1346,13 +1364,17 @@ final class KeyboardViewController: UIInputViewController {
                 if returnKey.enabled { insert("\n") }
             }
         case .shift:
-            shift.toggle()
+            // 单击：关 → 一次大写 → 关；锁定态单击解除锁定
+            shift = switch shift {
+            case .off: .once
+            case .once, .locked: .off
+            }
             render()
         case .lang:
             if composer.isComposing { insert(composer.commitRaw()) }
             composer.clearEnglish()
             zh.toggle()
-            shift = false
+            shift = .off
             expanded = false
             render()
         case .page(let p):
@@ -1366,6 +1388,12 @@ final class KeyboardViewController: UIInputViewController {
         case .back: deleteOne()
         case .globe: break
         }
+    }
+
+    /// 长按 Shift：切到锁定大写；已锁定则解除
+    private func toggleShiftLock() {
+        shift = shift == .locked ? .off : .locked
+        render()
     }
 
     /// 按下即反馈：按键音跟随系统「键盘点击声」，震动需完全访问且设置里开着

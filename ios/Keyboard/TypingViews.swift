@@ -11,10 +11,16 @@ enum KeyPad {
         case space, back, enter, globe, shift, lang, page(Page)
     }
 
+    /// Shift 三态：关 / 下一个字母大写 / 一直大写
+    enum Shift: Equatable {
+        case off, once, locked
+        var active: Bool { self != .off }
+    }
+
     struct Spec: Equatable {
         var zh = true
         var page = Page.abc
-        var shift = false
+        var shift = Shift.off
         /// 系统没在键盘下方提供 🌐 时（Home 键机型等）才在键盘里放
         var globe = true
     }

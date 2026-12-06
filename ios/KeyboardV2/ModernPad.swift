@@ -24,6 +24,8 @@ final class ModernPad: UIView {
         var strip: [String] = []
         /// 手指点按时直接执行的动作（数字页的样式切换键用）；为 nil 时按 `key` 报给外面
         var action: (() -> Void)?
+        /// 按住到时长后执行的动作（Shift 锁定）；触发后松手不再算一次点按
+        var hold: (() -> Void)?
     }
 
     /// 系统键盘的键圆角
@@ -38,6 +40,8 @@ final class ModernPad: UIView {
     var onCursor: ((KeyButton, UITouch.Phase, UITouch) -> Void)?
     var canCursor: (() -> Bool)?
     var onFeedback: (() -> Void)?
+    /// Shift 按住够久：通知外面切换「锁定大写」
+    var onShiftHold: (() -> Void)?
 
     private(set) var spec = KeyPad.Spec()
     private var built: KeyPad.Spec?
@@ -142,7 +146,7 @@ final class ModernPad: UIView {
         let b: KeyButton
         switch key {
         case .letter(let c):
-            let t = spec.shift && !spec.zh ? c.uppercased() : String(c)
+            let t = spec.shift.active ? c.uppercased() : String(c)
             b = KeyButton(t, style: .key)
             b.fontSize = 23
             b.accessibilityLabel = String(c)
@@ -169,8 +173,19 @@ final class ModernPad: UIView {
             b = KeyButton(symbol: "globe", style: .key)
             b.accessibilityLabel = "切换输入法"
         case .shift:
-            b = KeyButton(symbol: spec.shift ? "shift.fill" : "shift", style: .key)
+            let symbol = switch spec.shift {
+            case .off: "shift"
+            case .once: "shift.fill"
+            case .locked: "capslock.fill"
+            }
+            b = KeyButton(symbol: symbol, style: .key)
             b.accessibilityLabel = "大写"
+            b.accessibilityValue = switch spec.shift {
+            case .off: "关闭"
+            case .once: "下一个字母大写"
+            case .locked: "已锁定"
+            }
+            b.accessibilityHint = "单击大写一个字母，长按锁定大写"
         case .lang:
             b = KeyButton(nil, style: .key)
             let on = UIFont.systemFont(ofSize: 16), off = UIFont.systemFont(ofSize: 12)
@@ -200,7 +215,15 @@ final class ModernPad: UIView {
             b.accessibilityHint = "长按显示更多符号"
         }
         if key == .globe { wire?(b, key) } else { b.activate = { [weak self] in self?.onKey?(key) } }
-        return Item(key: key, button: b, width: width, strip: strip)
+        var item = Item(key: key, button: b, width: width, strip: strip)
+        if key == .shift {
+            item.hold = { [weak self] in self?.onShiftHold?() }
+            b.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "锁定大写") { [weak self] _ in
+                self?.onShiftHold?()
+                return true
+            }]
+        }
+        return item
     }
 
     private func build(_ s: KeyPad.Spec) -> [[Item]] {
@@ -215,8 +238,8 @@ final class ModernPad: UIView {
         let r: [[Item]]
         switch s.page {
         case .abc:
-            // 中文时第三行左端是分词符 '（手动断开拼音），英文时是 Shift
-            let lead = zh ? make(.letter("'"), .sys) : make(.shift, .sys)
+            // 第三行左端统一是 Shift：单击大写一个字母，长按锁定
+            let lead = make(.shift, .sys)
             r = [letters("qwertyuiop", digits: true), letters("asdfghjkl"), [lead] + letters("zxcvbnm") + [make(.back, .sys)]]
         case .num where grid:
             let g = Symbols.gridPage(zh: zh)
@@ -368,6 +391,8 @@ final class ModernPad: UIView {
         var cursor = false
         /// 长按条已弹出，松手时按 selected 输入
         var strip = false
+        /// 长按动作（Shift 锁定）已触发，松手不再当单击上报
+        var consumed = false
         var selected: Int?
 
         init(_ item: Item, touch: UITouch, at p: CGPoint) {
@@ -421,12 +446,19 @@ final class ModernPad: UIView {
         onFeedback?()
         if t.wired { return onTrack?(t.item.button, t.item.key, .began, touch) ?? () }
         show(t, down: true)
-        let delay = it.strip.isEmpty ? Self.cursorHold : Self.pressHold
+        let delay = it.hold != nil ? Self.pressHold : (it.strip.isEmpty ? Self.cursorHold : Self.pressHold)
         t.hold = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self, weak t] _ in self?.held(t) }
     }
 
     private func held(_ t: Track?) {
         guard let t, tracks.contains(where: { $0.t === t }), t.item.button.superview === self else { return }
+        if let hold = t.item.hold {
+            // 长按 Shift：触发锁定，松手不再算一次点按
+            t.consumed = true
+            hold()
+            onFeedback?()
+            return
+        }
         if t.item.strip.isEmpty {
             t.armed = true
         } else {
@@ -440,6 +472,7 @@ final class ModernPad: UIView {
 
     private func moved(_ touch: UITouch) {
         guard let t = track(touch) else { return }
+        if t.consumed { return }
         if t.wired { return onTrack?(t.item.button, t.item.key, .moved, touch) ?? () }
         if t.cursor { return onCursor?(t.item.button, .moved, touch) ?? () }
         let p = touch.location(in: self)
@@ -513,7 +546,7 @@ final class ModernPad: UIView {
             return
         }
         show(t, down: false)
-        guard !cancelled else { return }
+        guard !cancelled, !t.consumed else { return }
         // 有自己动作的键（数字页的样式切换）不走「按 key 报给外面」：外面只认得翻页，再报一次等于没反应
         if let action = t.item.action {
             action()

@@ -60,10 +60,50 @@ final class ModernPadTests: XCTestCase {
         XCTAssertEqual(withGlobe, ["123", "切换输入法", "中英切换", "，", "空格", "。", "换行"])
     }
 
-    func testThirdRowHasSeparatorInChineseAndShiftInEnglish() throws {
-        _ = try key(pad(zh: true), "'")
-        _ = try key(pad(zh: false), "大写")
-        XCTAssertNil(pad(zh: true).keys.first { $0.accessibilityLabel == "大写" })
+    func testThirdRowHasShiftInBothLanguages() throws {
+        for zh in [true, false] {
+            let p = pad(zh: zh)
+            let shift = try key(p, "大写")
+            XCTAssertLessThan(shift.frame.minX, try key(p, "z").frame.minX, "Shift 在 z 左边")
+            XCTAssertNil(p.keys.first { $0.accessibilityLabel == "'" })
+        }
+    }
+
+    /// Shift 三态：关 / 一次大写 / 锁定，图标和字母大小随状态变
+    func testShiftStatesChangeLetterLabels() throws {
+        let p = pad()
+        XCTAssertEqual(try key(p, "q").title(for: .normal), "q")
+        XCTAssertEqual(try key(p, "大写").accessibilityValue, "关闭")
+        p.set(KeyPad.Spec(shift: .once))
+        XCTAssertEqual(try key(p, "q").title(for: .normal), "Q")
+        XCTAssertEqual(try key(p, "大写").accessibilityValue, "下一个字母大写")
+        p.set(KeyPad.Spec(shift: .locked))
+        XCTAssertEqual(try key(p, "q").title(for: .normal), "Q")
+        XCTAssertEqual(try key(p, "大写").accessibilityValue, "已锁定")
+    }
+
+    /// 单击 Shift 报 .shift；按住到时长只触发锁定回调，松手不再当单击
+    func testShiftTapReportsKeyAndLongPressLocks() throws {
+        let p = pad()
+        var keys: [KeyPad.Key] = [], locks = 0
+        p.onKey = { keys.append($0) }
+        p.onTap = { k, _ in keys.append(k) }
+        p.onShiftHold = { locks += 1 }
+        let shift = try key(p, "大写")
+        let t = Touch(), tr = try tracker(p), event = UIEvent()
+        t.point = CGPoint(x: shift.frame.midX, y: shift.frame.midY)
+
+        tr.touchesBegan([t], with: event)
+        tr.touchesEnded([t], with: event)
+        XCTAssertEqual(keys, [.shift])
+
+        keys = []
+        tr.touchesBegan([t], with: event)
+        waitForHold()
+        XCTAssertEqual(locks, 1, "长按触发锁定")
+        tr.touchesEnded([t], with: event)
+        XCTAssertTrue(keys.isEmpty, "长按松手不该再算一次单击")
+        XCTAssertFalse(shift.isHighlighted)
     }
 
     func testNumberAndSymbolPages() throws {
