@@ -40,9 +40,12 @@ public struct EngineConfig: Equatable, Sendable {
     public var wordPenalty: Float? = nil
     /// 输入无法成词时，逐字母照搬的代价。
     public var rawWordCost: Float = 40
-    public var maxCandidates: Int = 20
-    /// 同一音节序列保留多少个同音词。
-    public var maxHomophonesPerEdge: Int = 6
+    /// 候选总数上限（含原样照搬的字母串）。键盘的候选条只露出一部分，展开后的网格可以翻页，所以给足。
+    public var maxCandidates: Int = 120
+    /// 同一音节序列保留多少个同音词，按权重从高到低取。
+    /// 单个音节的同音字很多（zhu 有四十来个），取少了「猪」这类排在权重第 7 位以后的字就选不到，
+    /// 空出的位置还会被纠错候选占掉，所以要给到能装下一个音节的全部常用同音字。
+    public var maxHomophonesPerEdge: Int = 60
     /// 每个补全节点取几个候选。
     public var maxCompletionsPerNode: Int = 3
 

@@ -49,6 +49,27 @@ final class TypingSessionTests: XCTestCase {
         XCTAssertFalse(s.isComposing)
     }
 
+    /// 词库里没有的词要逐字选：飞猪 = fw（fei）+ vu（zhu）。选完「飞」以后，「猪」必须还在候选里。
+    /// 回归：以前每个读音只留权重前 6 的同音字，zhu 剩下 住主注助著朱，「猪」选不到。
+    func testSelectingCharactersOneByOneForWordOutsideDictionary() throws {
+        let s = try XCTUnwrap(try makeSession(.flypy))
+        type("fwvu", s)
+        let fei = try XCTUnwrap(s.candidates.firstIndex { $0.text == "飞" && $0.kind == .prefix }, "「飞」应作为只覆盖前缀的候选出现")
+        XCTAssertNil(s.select(fei))
+        XCTAssertEqual(s.confirmed, "飞")
+        let all = s.candidates(from: 0, limit: 200).map(\.text)
+        XCTAssertTrue(all.contains("猪"), "剩余 vu 的候选里没有「猪」，实际: \(all.prefix(30))")
+        // 单个音节的同音字要成批给全，不能被纠错候选挤掉
+        XCTAssertTrue(all.prefix(20).contains("猪"), "「猪」应排在靠前的位置，实际: \(all.prefix(20))")
+        let zhu = try XCTUnwrap(all.firstIndex { $0 == "猪" })
+        XCTAssertEqual(s.select(zhu), "飞猪")
+        XCTAssertFalse(s.isComposing)
+        // 单独输入一个音节也是一样
+        type("vu", s)
+        XCTAssertTrue(s.candidates(from: 0, limit: 20).map(\.text).contains("猪"))
+        s.clear()
+    }
+
     func testSeparatorSplitsSegments() throws {
         let s = try XCTUnwrap(try makeSession(.quanpin))
         type("xi'an", s)

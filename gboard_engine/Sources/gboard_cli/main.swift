@@ -40,6 +40,7 @@ if let v = flag("--completion-cost") { config.completionCost = Float(v) ?? confi
 if let v = flag("--prefix-penalty") { config.prefixLeftoverPenalty = Float(v) ?? config.prefixLeftoverPenalty }
 if let v = flag("--abbrev-max-penalty") { config.abbreviationMaxPenalty = Float(v) ?? config.abbreviationMaxPenalty }
 if let v = flag("--max-candidates") { config.maxCandidates = Int(v) ?? config.maxCandidates }
+if let v = flag("--max-homophones") { config.maxHomophonesPerEdge = Int(v) ?? config.maxHomophonesPerEdge }
 let mode = config.mode
 
 let tableURL = GboardEngineResources.pinyinTableURL
@@ -60,8 +61,8 @@ func runDecode(_ keys: String) {
     for (i, c) in candidates.enumerated() {
         let mark = c.isLiteral ? "字面" : "纠错×\(c.substitutions)"
         let cost = c.cost.isFinite ? String(format: "%6.2f", c.cost) : "     -"
-        print(String(format: "  %2d. %-16@ %-24@ %@ %@  %@",
-                     i + 1, c.text as NSString, c.pinyin as NSString, mark, cost, c.kind.rawValue))
+        print(String(format: "  %2d. %-16@ %-24@ %@ %@  %@ cov=%d",
+                     i + 1, c.text as NSString, c.pinyin as NSString, mark, cost, c.kind.rawValue, c.covered))
     }
 }
 
