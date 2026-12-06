@@ -301,12 +301,14 @@ final class ModernPadTests: XCTestCase {
     func testNumberPageStyleFollowsSetting() throws {
         let defaults = UserDefaults.standard
         let old = defaults.data(forKey: "typing")
+        let oldPrefs = Bus.read(TypingPrefs.self, VK.File.typing)
         defer {
+            Bus.write(oldPrefs ?? TypingPrefs(), VK.File.typing)
             if let old { defaults.set(old, forKey: "typing") } else { defaults.removeObject(forKey: "typing") }
         }
         var p = TypingPrefs()
         p.numGrid = true
-        defaults.set(try JSONEncoder().encode(p), forKey: "typing")
+        p.save()
         let pad = ModernPad(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
         pad.set(KeyPad.Spec(page: .num))
         pad.layoutIfNeeded()

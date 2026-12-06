@@ -56,6 +56,45 @@ final class ClearSwipeTests: XCTestCase {
         s.move(to: 360)
         XCTAssertFalse(s.armed)
     }
+
+    /// 删除键左滑：越过阈值进入「松手清本次输入」，回落解除；右滑不触发
+    func testLeftArmsAndKeepsDirection() {
+        var s = ClearSwipe(x: 300, y: 300)
+        s.move(to: 300 - ClearSwipe.leftArm + 1, y: 300)
+        XCTAssertNil(s.direction)
+        XCTAssertFalse(s.armed)
+        s.move(to: 300 - ClearSwipe.leftArm - 1, y: 300)
+        XCTAssertEqual(s.direction, .left)
+        XCTAssertTrue(s.armed)
+        XCTAssertTrue(s.swiped)
+        // 滞回：稍微回右仍保持
+        s.move(to: 300 - ClearSwipe.leftDisarm - 1, y: 300)
+        XCTAssertTrue(s.armed)
+        s.move(to: 300 - ClearSwipe.leftDisarm + 1, y: 300)
+        XCTAssertFalse(s.armed)
+        XCTAssertEqual(s.direction, .left)
+        // 方向锁定：歪成上滑也不会变成「清空整个输入框」
+        s.move(to: 300 - ClearSwipe.leftArm - 1, y: 300 - ClearSwipe.arm - 1)
+        XCTAssertEqual(s.direction, .left)
+    }
+
+    func testRightSwipeDoesNotArm() {
+        var s = ClearSwipe(x: 300, y: 300)
+        s.move(to: 300 + ClearSwipe.leftArm + 20, y: 300)
+        XCTAssertNil(s.direction)
+        XCTAssertFalse(s.armed)
+        XCTAssertFalse(s.swiped)
+    }
+
+    /// 微小斜滑时按位移大的方向定手势，不会两个方向都算
+    func testDiagonalPicksDominantDirection() {
+        var left = ClearSwipe(x: 300, y: 300)
+        left.move(to: 260, y: 270)
+        XCTAssertEqual(left.direction, .left)
+        var up = ClearSwipe(x: 300, y: 300)
+        up.move(to: 280, y: 250)
+        XCTAssertEqual(up.direction, .up)
+    }
 }
 
 final class ClearPlanTests: XCTestCase {

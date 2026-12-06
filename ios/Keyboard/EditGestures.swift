@@ -42,23 +42,49 @@ struct CursorWalk {
     }
 }
 
-/// 删除键按住上滑：超过阈值进入「松手清空」，回落到解除线以下取消
+/// 删除键按住后的滑动手势：
+/// - 上滑超过阈值：松手清空整个输入框（组字中只清拼音）
+/// - 左滑超过阈值：松手清掉本次正在输入的内容（拼音或英文单词），已上屏的字不动
 struct ClearSwipe {
+    enum Direction: Equatable { case up, left }
+
     static let arm: CGFloat = 40
     static let disarm: CGFloat = 28
+    static let leftArm: CGFloat = 36
+    static let leftDisarm: CGFloat = 24
 
+    private let startX: CGFloat
     private let startY: CGFloat
+    /// 第一次越过阈值的方向，本次按压内不再改（避免从左滑歪成上滑时误清空整个输入框）
+    private(set) var direction: Direction?
     private(set) var armed = false
-    /// 本次按压上滑过阈值：不再连删
+    /// 本次按压滑过阈值：不再连删
     private(set) var swiped = false
 
-    init(y: CGFloat) { startY = y }
-
-    mutating func move(to y: CGFloat) {
-        let up = startY - y
-        if up > Self.arm { armed = true; swiped = true }
-        else if up < Self.disarm { armed = false }
+    init(x: CGFloat = 0, y: CGFloat) {
+        startX = x
+        startY = y
     }
+
+    mutating func move(to x: CGFloat, y: CGFloat) {
+        let up = startY - y, left = startX - x
+        if let d = direction {
+            let amount = d == .up ? up : left
+            let threshold = d == .up ? Self.disarm : Self.leftDisarm
+            armed = amount > threshold
+        } else if left > Self.leftArm, left >= up {
+            direction = .left
+            armed = true
+            swiped = true
+        } else if up > Self.arm {
+            direction = .up
+            armed = true
+            swiped = true
+        }
+    }
+
+    /// 只关心上滑的调用（单测与老调用）：横向位移固定为 0
+    mutating func move(to y: CGFloat) { move(to: startX, y: y) }
 }
 
 /// 清空整个输入框：先把光标移到末尾，再从末尾按宿主给的上下文一段段往前删。

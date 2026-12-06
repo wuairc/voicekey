@@ -124,6 +124,8 @@ final class KeyboardViewController: UIInputViewController {
     private var committedThisTurn = false
     private var walk: CursorWalk?
     private var swipe: ClearSwipe?
+    /// 按下删除键时英文状态正在打的字母数（按下先删一个，左滑清掉剩下的）
+    private var backEnglishCount = 0
     private var clearing: ClearPlan?
     /// 键盘正显示着（操作按钮的信号只给它）
     private var visible = false
@@ -1631,7 +1633,7 @@ final class KeyboardViewController: UIInputViewController {
         if mode == .type { keypad.update(composing: zh && composer.isComposing) }
     }
 
-    // MARK: 删除键：按住连删，上滑清空（组字中清拼音）
+    // MARK: 删除键：按住连删，上滑清空，左滑清掉本次输入
 
     @objc private func backTouch(_ sender: UIButton, event: UIEvent) {
         guard let t = event.touches(for: sender)?.first else { return }
@@ -1639,49 +1641,82 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func backTrack(_ sender: UIButton, _ phase: UITouch.Phase, _ t: UITouch) {
-        let y = t.location(in: view).y
+        let p = t.location(in: view)
         switch phase {
         case .began:
             backComposing = mode == .type && composer.isComposing
+            backEnglishCount = !zh && composer.isEnglishTyping ? composer.englishTyped.count : 0
+            swipe = ClearSwipe(x: p.x, y: p.y)
             startRepeat()
-            // 清掉的文字要存进「最近」，没有完全访问写不了，不提供清空；清拼音不受限
-            guard backComposing || hasFullAccess, clearing == nil else { return }
-            swipe = ClearSwipe(y: y)
+            // 清空整个输入框的文字要存进「最近」，没有完全访问不提供；清本次输入不受限
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak sender] in
                 guard let self, let sender, self.swipe != nil else { return }
+                guard self.backComposing || self.backEnglishCount > 0 || self.hasFullAccess else { return }
                 self.showClearTip(above: sender)
             }
         case .moved:
             guard var s = swipe else { return }
-            s.move(to: y)
+            s.move(to: p.x, y: p.y)
             swipe = s
             if s.swiped { repeatTimer?.invalidate() }
             if s.armed || s.swiped { showClearTip(above: sender) }
         case .ended:
-            swipe?.move(to: y)
-            endBackTouch(clear: swipe?.armed == true)
-        default: endBackTouch(clear: false)
+            swipe?.move(to: p.x, y: p.y)
+            endBackTouch(clear: swipe?.armed == true, direction: swipe?.direction)
+        default: endBackTouch(clear: false, direction: nil)
         }
     }
 
-    private func endBackTouch(clear: Bool) {
+    private func endBackTouch(clear: Bool, direction: ClearSwipe.Direction? = nil) {
         repeatTimer?.invalidate()
         swipe = nil
         clearTip?.removeFromSuperview()
         clearTip = nil
-        if clear, backComposing {
-            timed { composer.clear() }
-            flash("已清除拼音")
-        } else if clear {
-            clearField()
+        if clear {
+            switch direction {
+            case .some(.left):
+                clearCurrentInput()
+            case .some(.up):
+                if backComposing {
+                    timed { composer.clear() }
+                    flash("已清除拼音")
+                } else if hasFullAccess {
+                    clearField()
+                }
+            case .none:
+                break
+            }
         }
         backComposing = false
+        backEnglishCount = 0
+    }
+
+    /// 左滑：只清本次组字 / 正在打的英文词，已经上屏的文字一点不动
+    private func clearCurrentInput() {
+        if backComposing {
+            timed { composer.clear() }
+            flash("已清除本次输入")
+            return
+        }
+        // 英文的字母已经原样上屏；按下时先删了一个，这里删剩下的
+        let left = max(0, backEnglishCount - 1)
+        guard left > 0 else { return }
+        timed {
+            for _ in 0..<left { textDocumentProxy.deleteBackward() }
+            composer.clearEnglish()
+        }
+        flash("已清除本次输入")
     }
 
     private func showClearTip(above key: UIView) {
         let armed = swipe?.armed == true
-        let l = clearTip ?? Theme.label(13, .white)
-        l.text = armed ? (backComposing ? "松手清拼音" : "松手清空") : "上滑清空"
+        let dir = swipe?.direction
+        let l = clearTip ?? Theme.label(12, .white)
+        if armed {
+            l.text = dir == .some(.left) ? "松手清本次输入" : (backComposing ? "松手清拼音" : "松手清空")
+        } else {
+            l.text = backComposing || backEnglishCount > 0 ? "左滑清本次 · 上滑清空" : "上滑清空"
+        }
         l.backgroundColor = armed ? Theme.err : UIColor(red: 30 / 255, green: 30 / 255, blue: 40 / 255, alpha: 0.9)
         l.textAlignment = .center
         l.layer.cornerRadius = 8
@@ -1689,7 +1724,7 @@ final class KeyboardViewController: UIInputViewController {
         if clearTip == nil { view.addSubview(l) }
         clearTip = l
         let k = key.convert(key.bounds, to: view)
-        let w: CGFloat = 84, h: CGFloat = 30
+        let w: CGFloat = 128, h: CGFloat = 30
         l.frame = CGRect(x: min(max(4, k.midX - w / 2), view.bounds.width - w - 4), y: k.minY - h - 8, width: w, height: h)
     }
 
