@@ -56,7 +56,13 @@ do {
 func runDecode(_ keys: String) {
     let start = Date()
     let candidates = engine.decode(letters: keys)
-    let ms = Date().timeIntervalSince(start) * 1000
+    var ms = Date().timeIntervalSince(start) * 1000
+    // 再解几次（含别的输入），看词典页进了缓存以后的速度
+    for next in [keys, "yi", keys, "vuehwugq"] {
+        let t = Date()
+        _ = engine.decode(letters: next)
+        ms = min(ms, Date().timeIntervalSince(t) * 1000)
+    }
     print("输入 \(keys)（\(mode == .flypy ? "小鹤双拼" : "全拼")） → \(candidates.count) 个候选，\(String(format: "%.2f", ms)) ms")
     for (i, c) in candidates.enumerated() {
         let mark = c.isLiteral ? "字面" : "纠错×\(c.substitutions)"

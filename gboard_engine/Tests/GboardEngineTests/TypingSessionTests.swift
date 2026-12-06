@@ -31,7 +31,7 @@ final class TypingSessionTests: XCTestCase {
         XCTAssertEqual(s.candidates, [])
         // 越界的序号不选中
         type("ni", s)
-        XCTAssertNil(s.select(99))
+        XCTAssertNil(s.select(s.candidates.count))
         XCTAssertTrue(s.isComposing)
     }
 
@@ -67,6 +67,35 @@ final class TypingSessionTests: XCTestCase {
         // 单独输入一个音节也是一样
         type("vu", s)
         XCTAssertTrue(s.candidates(from: 0, limit: 20).map(\.text).contains("猪"))
+        s.clear()
+    }
+
+    /// 一个读音的同音字全部列为候选：yi 有上百个，排在最后的生僻字也要能选到
+    func testEveryCharacterOfASyllableIsListed() throws {
+        let s = try XCTUnwrap(try makeSession(.flypy))
+        type("yi", s)
+        let all = s.candidates(from: 0, limit: 1000)
+        let literal = all.filter { $0.pinyin == "yi" && $0.isLiteral && $0.text.count == 1 }
+        XCTAssertGreaterThanOrEqual(literal.count, 120, "yi 的同音字只有 \(literal.count) 个")
+        for rare in ["懿", "弋", "肄", "旖"] {
+            XCTAssertTrue(literal.map(\.text).contains(rare), "缺「\(rare)」")
+        }
+        // 候选是分页取的，从后面一页取不能重复、不能漏
+        XCTAssertEqual(s.candidates(from: 100, limit: 100).count, 100)
+        XCTAssertNotEqual(s.candidates(from: 0, limit: 1).first?.text, s.candidates(from: 1, limit: 1).first?.text)
+        s.clear()
+    }
+
+    /// 只覆盖前缀的常用单字排在纠错词和补全词前面：输入「飞猪」的按键，「飞」不用翻页就能选到
+    func testCommonPrefixCharacterRanksBeforeCorrections() throws {
+        let s = try XCTUnwrap(try makeSession(.flypy))
+        type("fwvu", s)
+        let top = s.candidates(from: 0, limit: 6).map(\.text)
+        XCTAssertTrue(top.contains("飞"), "「飞」应排在前几位，实际: \(top)")
+        s.clear()
+        // 完整覆盖输入的常用词仍然排第一
+        type("nihc", s)
+        XCTAssertEqual(s.candidates.first?.text, "你好")
         s.clear()
     }
 

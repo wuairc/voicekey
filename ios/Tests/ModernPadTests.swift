@@ -142,6 +142,27 @@ final class ModernPadTests: XCTestCase {
         XCTAssertNil(pad(page: .sym).keys.first { $0.accessibilityIdentifier == "数字键盘样式" })
     }
 
+    /// 手指点九宫格上的 123 键（切到单排数字）：要真的切换，并且不再把「翻到数字页」报给外面
+    func testTapNumberStyleToggleOnGridPageSwitchesStyle() throws {
+        let p = pad(page: .num)
+        var reported: [Bool] = []
+        var keys: [KeyPad.Key] = []
+        p.persistNumGrid = { reported.append($0) }
+        p.onKey = { keys.append($0) }
+        p.onTap = { keys.append($0) }
+        try key(p, "切到九宫格数字").activate?()
+        XCTAssertTrue(p.grid)
+        let toggle = try key(p, "切到单排数字")
+        let t = Touch(), tr = try tracker(p), event = UIEvent()
+        t.point = CGPoint(x: toggle.frame.midX, y: toggle.frame.midY)
+        tr.touchesBegan([t], with: event)
+        tr.touchesEnded([t], with: event)
+        XCTAssertFalse(p.grid, "点了 123 键还在九宫格")
+        XCTAssertEqual(reported, [true, false])
+        XCTAssertTrue(keys.isEmpty, "切换键不该再作为翻页键上报，实际: \(keys)")
+        _ = try key(p, "切到九宫格数字")
+    }
+
     // MARK: 符号表
 
     func testSymbolsAreOrderedByFrequencyAndDontRepeatWithinARow() {

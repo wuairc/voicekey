@@ -1284,7 +1284,8 @@ final class KeyboardViewController: UIInputViewController {
             layoutButton.accessibilityValue = modeName
         }
         guard composing else { return gridSig = "" }
-        let p = composer.preedit, cands = composer.candidates
+        // 候选条只摆前一批，其余的展开网格里翻
+        let p = composer.preedit, cands = Array(composer.candidates.prefix(30))
         let sig = p.confirmed + "|" + p.picked.joined(separator: "'") + "|" + p.guess.joined(separator: "'") + "|" + cands.joined(separator: " ")
         if sig != compSig.text || expanded != compSig.expanded {
             compSig = (sig, expanded)

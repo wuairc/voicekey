@@ -208,13 +208,23 @@ final class CompBar: UIView {
         scroll.contentOffset = .zero
     }
 
+    /// 展开键的宽度和整条栏一样高（44pt），比箭头图标大一圈，手指不用对准
+    private static let moreWidth: CGFloat = 44
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
-        preedit.frame = CGRect(x: 10, y: 2, width: w - 20, height: 16)
-        scroll.frame = CGRect(x: 2, y: 16, width: w - 2 - 38, height: 28)
-        more.frame = CGRect(x: w - 36, y: 17, width: 36, height: 26)
-        divider.frame = CGRect(x: w - 36, y: 19, width: 0.5, height: 22)
+        preedit.frame = CGRect(x: 10, y: 2, width: w - 10 - Self.moreWidth, height: 16)
+        scroll.frame = CGRect(x: 2, y: 16, width: w - 2 - Self.moreWidth, height: 28)
+        more.frame = CGRect(x: w - Self.moreWidth, y: 0, width: Self.moreWidth, height: bounds.height)
+        divider.frame = CGRect(x: w - Self.moreWidth, y: 5, width: 0.5, height: bounds.height - 10)
+    }
+
+    /// 箭头上下各再放宽 10pt；落在空白处（不是候选上）的也算点到展开键
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit === self, more.frame.insetBy(dx: 0, dy: -10).contains(point) { return more }
+        return hit
     }
 }
 

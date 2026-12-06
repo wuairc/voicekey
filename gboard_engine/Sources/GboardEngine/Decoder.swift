@@ -33,19 +33,24 @@ public struct EngineConfig: Equatable, Sendable {
     public var abbreviationMaxPenalty: Float = 2.5
     /// 候选词比输入多出音节（补全）的额外代价，按多出的音节数计。
     public var completionCost: Float = 3.0
-    /// 候选词只覆盖输入前缀时，每个剩余按键的额外代价。取值要保证：完整覆盖输入的词排在只覆盖前缀的词前面。
-    public var prefixLeftoverPenalty: Float = 5.0
+    /// 候选词只覆盖输入前缀时，每个剩余按键的额外代价。取值要保证：完整覆盖输入的常用词排在只覆盖前缀的词前面，
+    /// 同时常用单字（飞、非……）要排在纠错词和补全词之前，逐字选词时不必翻页去找。
+    public var prefixLeftoverPenalty: Float = 3.0
     /// 组句时每个词的额外代价，即一元语言模型的归一化项 ln(Σw)。
     /// 默认 `nil` 表示取词典实测的 `ln(Σw)`；显式设值可覆盖（基准工具用它做扫描）。
     public var wordPenalty: Float? = nil
     /// 输入无法成词时，逐字母照搬的代价。
     public var rawWordCost: Float = 40
-    /// 候选总数上限（含原样照搬的字母串）。键盘的候选条只露出一部分，展开后的网格可以翻页，所以给足。
-    public var maxCandidates: Int = 120
+    /// 候选总数上限（含原样照搬的字母串）。键盘的候选条只露出一部分，展开后的网格可以翻页，所以给足：
+    /// 要装得下一个音节的全部同音字（yi 有 124 个）加上纠错词和补全词。
+    public var maxCandidates: Int = 600
     /// 同一音节序列保留多少个同音词，按权重从高到低取。
-    /// 单个音节的同音字很多（zhu 有四十来个），取少了「猪」这类排在权重第 7 位以后的字就选不到，
-    /// 空出的位置还会被纠错候选占掉，所以要给到能装下一个音节的全部常用同音字。
-    public var maxHomophonesPerEdge: Int = 60
+    /// 一个音节的同音字全部保留（yi 有 124 个）：取少了「猪」这类排在权重第 7 位以后的字就选不到，
+    /// 空出的位置还会被纠错候选占掉。
+    public var maxHomophonesPerEdge: Int = 500
+    /// 候选里最多留几个「只覆盖输入前缀」的词。前缀候选里有大量简拼得来的字（输入 yi 时，y 可以当所有 y 开头读音的简拼），
+    /// 不限量会把当前读音的生僻同音字挤出候选列表。
+    public var maxPrefixCandidates: Int = 80
     /// 每个补全节点取几个候选。
     public var maxCompletionsPerNode: Int = 3
 
@@ -109,14 +114,35 @@ final class Decoder {
         let path: [Int]
     }
 
+    /// 草稿：一个还没生成文字的候选。
+    ///
+    /// 一次解码的草稿有几千个，最后只留前几百个；所以词典词条只记编号，排完序再给入选的生成文字。
     private struct Draft {
-        var text: String
-        var pinyin: String
+        enum Text {
+            /// 词典词条的编号
+            case entry(Int)
+            /// 组句、照搬这类不在词典里的文字
+            case literal(text: String, pinyin: String)
+        }
+        var text: Text
         var cost: Float
         var subs: Int
         var kind: Candidate.Kind
         /// 覆盖到输入的第几个按键
         var covered: Int
+
+        func word(_ dict: PinyinDictionary) -> String {
+            switch text {
+            case .entry(let e): return dict.word(e)
+            case .literal(let s, _): return s
+            }
+        }
+        func pinyin(_ dict: PinyinDictionary) -> String {
+            switch text {
+            case .entry(let e): return dict.pinyin(e)
+            case .literal(_, let p): return p
+            }
+        }
     }
 
     private final class TrieNode {
@@ -328,7 +354,7 @@ final class Decoder {
         func wordDrafts(_ edge: WordEdge, kind: Candidate.Kind, extra: Float) {
             for entry in edge.entries {
                 let c = edge.cost - dict.logWeight(entry) + extra
-                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: edge.subs, kind: kind, covered: edge.to))
+                drafts.append(Draft(text: .entry(entry), cost: c, subs: edge.subs, kind: kind, covered: edge.to))
             }
         }
 
@@ -348,7 +374,7 @@ final class Decoder {
                 guard seenCompletion.insert(entry).inserted else { continue }
                 let extraTokens = Float(dict.tokenLength(entry) - node.path.count)
                 let c = node.cost - dict.logWeight(entry) + config.completionCost * extraTokens
-                drafts.append(Draft(text: dict.word(entry), pinyin: dict.pinyin(entry), cost: c, subs: node.subs, kind: .completion, covered: n))
+                drafts.append(Draft(text: .entry(entry), cost: c, subs: node.subs, kind: .completion, covered: n))
             }
         }
 
@@ -383,7 +409,7 @@ final class Decoder {
             text = parts.reversed().joined()
             pinyin = pinyins.reversed().joined(separator: " ")
             // 路径含 k 个词时只记 k−1 个词惩罚：单个词组成的「句子」与对应的单词候选同价。
-            drafts.append(Draft(text: text, pinyin: pinyin, cost: best[n] - wordPenalty, subs: subs, kind: .sentence, covered: n))
+            drafts.append(Draft(text: .literal(text: text, pinyin: pinyin), cost: best[n] - wordPenalty, subs: subs, kind: .sentence, covered: n))
         }
 
         // 5. 排序与字面保护
@@ -408,29 +434,27 @@ final class Decoder {
             let effective: Float
             let draft: Draft
         }
-        let scored: [Scored] = drafts.map { d in
-            let effective = d.cost + (d.subs > 0 ? config.dominanceThreshold : 0)
-            return Scored(effective: effective, draft: d)
-        }
-        var byText: [String: Scored] = [:]
-        for s in scored {
-            if let old = byText[s.draft.text] {
-                let better = s.effective < old.effective
-                    || (s.effective == old.effective && (s.draft.subs < old.draft.subs
-                        || (s.draft.subs == old.draft.subs && priority(s.draft.kind) < priority(old.draft.kind))))
-                if better { byText[s.draft.text] = s }
-            } else {
-                byText[s.draft.text] = s
-            }
-        }
-        let sorted = Array(byText.values).sorted {
+        // 先按分数排出名词条（这一步不生成文字），多取一些，够扣除同文字的重复
+        let sorted = drafts.map { d in
+            Scored(effective: d.cost + (d.subs > 0 ? config.dominanceThreshold : 0), draft: d)
+        }.sorted {
             if $0.effective != $1.effective { return $0.effective < $1.effective }
             if $0.draft.subs != $1.draft.subs { return $0.draft.subs < $1.draft.subs }
             return priority($0.draft.kind) < priority($1.draft.kind)
         }
-        var result = sorted.prefix(config.maxCandidates - 1).map {
-            Candidate(text: $0.draft.text, pinyin: $0.draft.pinyin, cost: $0.draft.cost,
-                      substitutions: $0.draft.subs, kind: $0.draft.kind, covered: $0.draft.covered)
+        var seenText = Set<String>()
+        var result: [Candidate] = []
+        var prefixes = 0
+        for s in sorted where result.count < config.maxCandidates - 1 {
+            if s.draft.kind == .prefix {
+                guard prefixes < config.maxPrefixCandidates else { continue }
+                prefixes += 1
+            }
+            let text = s.draft.word(dict)
+            // 同一文字只留排在前面的那个（分数相同则字面优先、整句优先）
+            guard seenText.insert(text).inserted else { continue }
+            result.append(Candidate(text: text, pinyin: s.draft.pinyin(dict), cost: s.draft.cost,
+                                    substitutions: s.draft.subs, kind: s.draft.kind, covered: s.draft.covered))
         }
         let rawCandidate = Candidate(text: raw, pinyin: raw, cost: .infinity, substitutions: 0, kind: .raw, covered: raw.count)
         if let i = result.firstIndex(where: { $0.text == raw }) {
