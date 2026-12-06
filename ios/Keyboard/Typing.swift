@@ -48,6 +48,11 @@ enum PinyinLoader {
         queue.sync { make(mode) }
     }
 
+    /// 主线程取引擎（英文状态只查英文词典，不分全拼 / 双拼）
+    static func anyEngine() -> PinyinEngine? {
+        queue.sync { make(.quanpin)?.engine }
+    }
+
     /// 词典与音节表随键盘扩展打包（project.yml 里作为资源文件）
     private static func resource(_ name: String, _ ext: String) -> URL? {
         Bundle(for: Composer.self).url(forResource: name, withExtension: ext)
@@ -62,10 +67,12 @@ enum PinyinLoader {
                 Bus.log("pinyin dictionary missing")
                 return nil
             }
+            // 英文词典是可选的：没打进来就没有英文候选，拼音照常
+            let english = resource("english", "bin")
             do {
                 var config = EngineConfig()
                 config.mode = mode
-                let e = try PinyinEngine(dictionaryURL: dict, tableURL: table, config: config)
+                let e = try PinyinEngine(dictionaryURL: dict, tableURL: table, englishURL: english, config: config)
                 e.correction = desiredCorrection
                 engine = e
                 Bus.log("pinyin init \(Int((CACurrentMediaTime() - t0) * 1000))ms")
@@ -106,7 +113,13 @@ final class Composer {
 
     /// 跨页读候选，展开候选用
     func candidates(from start: Int, limit: Int) -> [String] {
-        live?.candidates(from: start, limit: limit).map(\.text) ?? []
+        if isEnglishTyping { return Array(englishList.dropFirst(start).prefix(limit).map(\.text)) }
+        return live?.candidates(from: start, limit: limit).map(\.text) ?? []
+    }
+
+    /// 候选文字：中文是拼音候选，英文状态是英文联想
+    var candidateTexts: [String] {
+        isEnglishTyping ? englishList.map(\.text) : (live?.candidates ?? []).map(\.text)
     }
 
     /// 预编辑：已选定的字、未选定部分的读音
@@ -153,6 +166,65 @@ final class Composer {
 
     func clear() {
         if live?.isComposing == true { live?.clear() }
+        clearEnglish()
+    }
+
+    // MARK: 英文状态
+
+    /// 英文状态下打的字母。字母已经原样进了输入框，这里只记下来出联想：补全、纠错
+    private var english: [TypedKey] = []
+    private(set) var englishCapitalised = false
+    private var englishList: [Candidate] = []
+
+    /// 英文状态下正在打一个词
+    var isEnglishTyping: Bool { !english.isEmpty }
+    /// 英文状态到目前为止打的字母
+    var englishTyped: String { english.map { String($0.key) }.joined() }
+    var englishCandidates: [Candidate] { englishList }
+
+    /// 英文状态按了一个字母键。`capitalised`：这个字母是大写上屏的
+    func typeEnglish(_ c: Character, at point: CGPoint?, capitalised: Bool) {
+        if english.isEmpty { englishCapitalised = capitalised }
+        english.append(TypedKey(Character(c.lowercased()), point: point))
+        refreshEnglish()
+    }
+
+    /// 英文状态删了一个字母
+    func popEnglish() {
+        guard !english.isEmpty else { return }
+        english.removeLast()
+        refreshEnglish()
+    }
+
+    func clearEnglish() {
+        english = []
+        englishList = []
+        englishCapitalised = false
+    }
+
+    /// 第 `index` 个英文候选，按打字时的大小写习惯写回（开头大写的词保持开头大写）
+    func englishCandidate(_ index: Int) -> String? {
+        guard englishList.indices.contains(index) else { return nil }
+        let text = englishList[index].text
+        return englishCapitalised ? text.prefix(1).uppercased() + text.dropFirst() : text
+    }
+
+    /// 按空格时要不要改成纠错词：只有打的字母本身不是词、而排第一的是一个只差一处的词时才改
+    /// （`teh` → `the`）。补全词（`hel` → `hello`）不自动替换。
+    func englishAutocorrection() -> String? {
+        guard let first = englishList.first, first.kind == .word, first.substitutions == 1, first.text != englishTyped,
+              !englishList.contains(where: { $0.text == englishTyped && $0.substitutions == 0 && $0.kind == .word }) else { return nil }
+        return englishCandidate(0)
+    }
+
+    private func refreshEnglish() {
+        sessionLoaded = true
+        guard !english.isEmpty, let e = PinyinLoader.anyEngine() else {
+            englishList = []
+            return
+        }
+        if e.layout != layout, !layout.isEmpty { e.setLayout(layout) }
+        englishList = e.decodeEnglish(english)
     }
 }
 

@@ -225,12 +225,19 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        composer.clearEnglish()
         if reconcileTypingDocument() { render() } else { applyReturnKey() }
         if let typer, !typer.synced { resync() }
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
+        // 光标挪走了：正在打的英文词不算数，免得联想替换到别的字。
+        // 输入框能给出光标前的文字时，以它为准（刚打的字母还在光标前面就继续联想）
+        if cursorKey == nil, composer.isEnglishTyping, let before = textDocumentProxy.documentContextBeforeInput,
+           !before.lowercased().hasSuffix(composer.englishTyped) {
+            composer.clearEnglish()
+        }
         if reconcileTypingDocument() { render() }
     }
 
@@ -1265,10 +1272,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func renderTyping() {
-        let composing = zh && composer.isComposing
+        // 候选栏在两种情况下出现：中文组字中；英文状态正在打一个词（出英文联想）
+        let zhComposing = zh && composer.isComposing
+        let composing = zhComposing || (!zh && composer.isEnglishTyping)
         if !composing { expanded = false }
         keypad.set(KeyPad.Spec(zh: zh, page: page, shift: shift && !zh, globe: needsInputModeSwitchKey))
-        if cursorKey == nil { keypad.update(composing: composing) }
+        // 英文状态的空格键就是空格（不会把第一个联想上屏），不显示成「首选词」
+        if cursorKey == nil { keypad.update(composing: zhComposing) }
         // 键位摆好后交给引擎：字母键的位置用来判断落点按到了哪个键的附近
         composer.layout = keypad.letterFrames.map { KeyRect(label: $0.label, frame: $0.frame) }
         keypad.isHidden = expanded
@@ -1285,7 +1295,8 @@ final class KeyboardViewController: UIInputViewController {
         }
         guard composing else { return gridSig = "" }
         // 候选条只摆前一批，其余的展开网格里翻
-        let p = composer.preedit, cands = Array(composer.candidates.prefix(30))
+        let p = zh ? composer.preedit : (confirmed: "", picked: [String](), guess: [composer.englishTyped])
+        let cands = Array(composer.candidateTexts.prefix(30))
         let sig = p.confirmed + "|" + p.picked.joined(separator: "'") + "|" + p.guess.joined(separator: "'") + "|" + cands.joined(separator: " ")
         if sig != compSig.text || expanded != compSig.expanded {
             compSig = (sig, expanded)
@@ -1314,29 +1325,42 @@ final class KeyboardViewController: UIInputViewController {
         switch key {
         case .letter(let c):
             guard !zh else { return timed { composer.type(c, at: point) } }
-            insert(shift ? c.uppercased() : String(c))
-            if shift {
+            // 英文状态：字母直接上屏，同时记下来给英文联想（补全、纠错）
+            let upper = shift
+            timed {
+                insert(upper ? c.uppercased() : String(c))
+                composer.typeEnglish(c, at: point, capitalised: upper)
+            }
+            if upper {
                 shift = false
                 render()
             }
         case .text(let s): commitThen(s)
         case .enter:
-            if zh, composer.isComposing { timed { insert(composer.commitRaw()) } } else if returnKey.enabled { insert("\n") }
+            if zh, composer.isComposing {
+                timed { insert(composer.commitRaw()) }
+            } else {
+                composer.clearEnglish()
+                if returnKey.enabled { insert("\n") }
+            }
         case .shift:
             shift.toggle()
             render()
         case .lang:
             if composer.isComposing { insert(composer.commitRaw()) }
+            composer.clearEnglish()
             zh.toggle()
             shift = false
             expanded = false
             render()
         case .page(let p):
+            // 离开字母页就换个词了；英文词已经原样上屏，不用补什么
+            composer.clearEnglish()
             page = p
             render()
         // 空格、删除平时走 onTrack，这里只有旁白激活会进来
         case .space:
-            if mode == .type, zh, composer.isComposing { pickCandidate(0) } else { insert(" ") }
+            if mode == .type, zh, composer.isComposing { pickCandidate(0) } else { composer.clearEnglish(); insert(" ") }
         case .back: deleteOne()
         case .globe: break
         }
@@ -1350,9 +1374,21 @@ final class KeyboardViewController: UIInputViewController {
         tapHaptic.prepare()
     }
 
-    /// 标点、数字：组字中先按首选上屏
+    /// 标点、数字：组字中先按首选上屏；英文状态打完一个词再打标点，这个词就定了
     private func commitThen(_ s: String) {
-        timed { insert(composer.confirmAll() + s) }
+        timed {
+            insert(composer.confirmAll() + s)
+            composer.clearEnglish()
+        }
+    }
+
+    /// 英文状态选了一个联想：把刚打的字母删掉，换成这个词
+    private func replaceEnglish(with word: String) {
+        let count = composer.englishTyped.count
+        guard count > 0, !reconcileTypingDocument(), marked.isEmpty else { return composer.clearEnglish() }
+        for _ in 0..<count { textDocumentProxy.deleteBackward() }
+        insert(word)
+        composer.clearEnglish()
     }
 
     private func insert(_ s: String) {
@@ -1392,6 +1428,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func pickCandidate(_ i: Int) {
+        if !zh, composer.isEnglishTyping {
+            return timed {
+                if let word = composer.englishCandidate(i) { replaceEnglish(with: word) }
+            }
+        }
         timed {
             if let t = composer.select(i) { insert(t) }
         }
@@ -1409,7 +1450,7 @@ final class KeyboardViewController: UIInputViewController {
         syncMarked()
         TypingStats.engineDone()
         render()
-        let composing = zh && composer.isComposing
+        let composing = (zh && composer.isComposing) || (!zh && composer.isEnglishTyping)
         if composing != laidOutComposing || expanded != laidOutExpanded {
             laidOutComposing = composing
             laidOutExpanded = expanded
@@ -1482,8 +1523,10 @@ final class KeyboardViewController: UIInputViewController {
         if mode == .type, composer.isComposing {
             timed { _ = composer.deleteBackward() }
         } else {
+            // 英文状态：删掉的也是正在打的那个词里的字母
+            let english = composer.isEnglishTyping
             textDocumentProxy.deleteBackward()
-            applyReturnKey()
+            if english { timed { composer.popEnglish() } } else { applyReturnKey() }
         }
     }
 
@@ -1518,7 +1561,14 @@ final class KeyboardViewController: UIInputViewController {
             moveCursor(to: spaceX)
             let tap = walk == nil && spaceHold?.isValid == true && inside
             endCursorMode()
-            if tap { textDocumentProxy.insertText(" ") }
+            guard tap else { return }
+            // 英文状态按空格：打的字母不是词、而排第一的联想是一个只差一处的词（teh → the），就顺手改掉
+            if !zh, composer.isEnglishTyping, let fix = composer.englishAutocorrection() {
+                replaceEnglish(with: fix)
+            } else {
+                composer.clearEnglish()
+            }
+            textDocumentProxy.insertText(" ")
         default:
             spacePicks = false
             endCursorMode()

@@ -58,6 +58,9 @@ targets:
         buildPhase: resources
       - path: ../gboard_engine/build/pinyin_table.tsv
         buildPhase: resources
+      # 英文词频词典：gboard_engine/tools/build_english.py 生成，中英文混输和英文联想用
+      - path: ../gboard_engine/build/english.bin
+        buildPhase: resources
     entitlements:
       path: Keyboard/Keyboard.entitlements
       properties:

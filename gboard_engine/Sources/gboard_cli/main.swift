@@ -29,6 +29,7 @@ func flag(_ name: String) -> String? {
 func boolFlag(_ name: String) -> Bool { options[name] != nil }
 
 let dictPath = options["--dict"] ?? ProcessInfo.processInfo.environment["GBDICT"] ?? "build/rime_ice_core.bin"
+let englishPath = flag("--english") ?? "build/english.bin"
 var config = EngineConfig()
 if let v = flag("--mode") { config.mode = PinyinMode(rawValue: v) ?? .flypy }
 if let v = flag("--sub-cost") { config.substitutionCost = Float(v) ?? config.substitutionCost }
@@ -41,12 +42,17 @@ if let v = flag("--prefix-penalty") { config.prefixLeftoverPenalty = Float(v) ??
 if let v = flag("--abbrev-max-penalty") { config.abbreviationMaxPenalty = Float(v) ?? config.abbreviationMaxPenalty }
 if let v = flag("--max-candidates") { config.maxCandidates = Int(v) ?? config.maxCandidates }
 if let v = flag("--max-homophones") { config.maxHomophonesPerEdge = Int(v) ?? config.maxHomophonesPerEdge }
+if let v = flag("--english-cost") { config.englishCost = Float(v) ?? config.englishCost }
+if let v = flag("--english-completion-cost") { config.englishCompletionCost = Float(v) ?? config.englishCompletionCost }
+if boolFlag("--no-english") { config.englishEnabled = false }
 let mode = config.mode
 
 let tableURL = GboardEngineResources.pinyinTableURL
 let engine: PinyinEngine
 do {
-    engine = try PinyinEngine(dictionaryURL: URL(fileURLWithPath: dictPath), tableURL: tableURL, config: config)
+    engine = try PinyinEngine(dictionaryURL: URL(fileURLWithPath: dictPath), tableURL: tableURL,
+                               englishURL: FileManager.default.fileExists(atPath: englishPath) ? URL(fileURLWithPath: englishPath) : nil,
+                               config: config)
     engine.setLayout(KeyboardLayout.qwerty())
 } catch {
     FileHandle.standardError.write(Data("加载失败: \(error)\n".utf8))
@@ -78,6 +84,12 @@ if let keys = options["--lattice"] {
 }
 if let keys = options["--keys"] {
     runDecode(keys)
+    exit(0)
+}
+if let keys = options["--english-keys"] {
+    // 只出英文候选（键盘英文状态的路径）
+    let cands = engine.decodeEnglish(keys.map { TypedKey($0) })
+    print("英文 \(keys) → \(cands.map { "\($0.text)[\($0.kind.rawValue)\($0.substitutions)] \(String(format: "%.2f", $0.cost))" }.joined(separator: "  "))")
     exit(0)
 }
 

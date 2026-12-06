@@ -12,7 +12,9 @@ final class GboardEngineTests: XCTestCase {
         let table = root.appendingPathComponent("Sources/GboardEngine/Resources/pinyin_table.tsv")
         var config = EngineConfig()
         config.mode = mode
-        return try PinyinEngine(dictionaryURL: dict, tableURL: table, config: config)
+        let english = root.appendingPathComponent("build/english.bin")
+        return try PinyinEngine(dictionaryURL: dict, tableURL: table,
+                                englishURL: FileManager.default.fileExists(atPath: english.path) ? english : nil, config: config)
     }
 
     // MARK: 空间模型

@@ -36,5 +36,6 @@ unzip -q -o "$ZIP" cn_dicts/8105.dict.yaml cn_dicts/base.dict.yaml cn_dicts/ext.
 python3 tools/build_dict.py --rime-ice-dir "$WORK/cn_dicts" --extra-dict "$WORK/extra.dict.yaml" \
     --flypy-schema tools/data/flypy.schema.yaml --out build
 cp build/pinyin_table.tsv Sources/GboardEngine/Resources/pinyin_table.tsv
+python3 tools/build_english.py --out build
 echo "$STAMP" > build/VERSION
 echo "gboard_engine/build/rime_ice_core.bin $(du -h build/rime_ice_core.bin | cut -f1)"

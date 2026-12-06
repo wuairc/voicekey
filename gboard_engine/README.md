@@ -19,6 +19,7 @@ iOS 键盘扩展（`ios/Keyboard/`）通过本包的 `PinyinEngine` / `TypingSes
 | `ViterbiDecoder` + `LatticeBestPathToEndRecorder` | 位置节点上的 Viterbi 组句 | 逐字母照搬作为兜底边，保证总有整句输出 |
 | 字面候选保护 + 纠错优势门槛 | `Decoder.rank` | 含替换的候选加 `dominanceThreshold`；原样字母固定在第 2 位 |
 | `PinyinCorrectionModel` 替换代价 | `substitutionCost` | 数值需按新词库重新标定（见 §4） |
+| 中文引擎里的英文部分：`pinyin_system_english_dictionary` + 单字母 token 表，英文词和中文词用同一个语言模型比分数 | `EnglishDictionary` + `EnglishDecoder` | 不另起解码器，英文候选并进同一个候选列表排序，所以中英文可以混着输 |
 
 ## 2. 目录
 
@@ -32,6 +33,8 @@ gboard_engine/
 │   ├── Decoder.swift                  音节格、词格、组句、候选排序
 │   ├── Engine.swift                   门面 PinyinEngine：一次解码
 │   ├── TypingSession.swift            有状态的组字会话：逐键输入、退格、选词、分词符
+│   ├── EnglishDictionary.swift        英文词频词典（字母序，前缀是连续区间）
+│   ├── EnglishDecoder.swift           英文候选：字面词、纠错词、补全词
 │   └── Resources/pinyin_table.tsv     构建工具生成的音节表
 ├── Sources/gboard_cli/main.swift      解码演示 + 抖动点击基准
 ├── Tests/GboardEngineTests/           单元测试（引擎 + 组字会话）
@@ -125,6 +128,24 @@ rime-ice 另有一份 `tencent.dict.yaml`（约 98 万条长尾词），但它�
 
 ## 7. 尚未实现
 - **二元语言模型（bigram）**：现在只有一元模型，同音词按词频排序，整句里的字词组合不够准
+## 英文候选与中英文混输
+
+GBoard 的中文拼音引擎没有为英文另起一套解码器：英文词表和「一个字母一个 token」的 token 表接在同一个解码网络上，
+英文词和中文词用同一套语言模型分数竞争。本引擎照这个思路做了简化版：
+
+- **数据**：`tools/data/en_50k.txt`（hermitdave/FrequencyWords 的 OpenSubtitles 2018 英文词频前 5 万词），
+  `tools/build_english.py` 编译成 `build/english.bin`（46,717 个纯小写字母的词，683 KB）。
+- **三种英文候选**：字面词（打的字母正好是一个词）；纠错词（和打的字母只差一处：邻键替换按落点算代价，
+  漏打、多打、相邻打反按固定代价；只打了一两个字母时不纠）；补全词（以打的字母开头的更长单词）。
+- **计价**：英文词频按「占各自总权重的比例」换算到中文词典的量纲，再加固定代价 `englishCost`（默认 2.0）。
+  标定结果：`hello`、`good`、`china` 在小鹤双拼下排第一，`ok` 第二；同时也是拼音的短词（`he`、`ma`、`ni`，
+  全拼的 `man`、`she`）仍然中文在前。
+- **中文状态**：英文候选和中文候选在同一个列表里，选英文词和选中文词一样整段上屏。
+- **英文状态**：`PinyinEngine.decodeEnglish` 只出英文候选；字母原样上屏，候选栏给联想，点候选替换刚打的字母；
+  按空格时如果打的字母不是词、而排第一的是一个只差一处的词（`teh` → `the`）就顺手改掉，补全词不自动替换。
+
+命令行：`gboard_cli --keys hello` 看混输候选，`gboard_cli --english-keys teh` 只看英文候选。
+
   （例如「讨论吧 / 讨论把」）。rime 的 `zh-hans-t-essay-bgw.gram` 是现成的 bigram 数据，需要单独解析。
 - **用户词典与自学习**、**模糊音**（GBoard 的 12 组开关）、**繁体 / OpenCC**、**词库更新后重新标定参数**。
 - 模拟基准用的是理想化的高斯抖动，真实的快速打字误差分布要靠真机数据校准。

@@ -11,7 +11,16 @@ final class TypingSessionTests: XCTestCase {
         let table = root.appendingPathComponent("Sources/GboardEngine/Resources/pinyin_table.tsv")
         var config = EngineConfig()
         config.mode = mode
-        return TypingSession(engine: try PinyinEngine(dictionaryURL: dict, tableURL: table, config: config))
+        return TypingSession(engine: try Self.makeEngine(root: root, config: config))
+    }
+
+    /// `build/` 里的词典 + 音节表（ + 英文词典，有就带上）
+    private static func makeEngine(root: URL, config: EngineConfig) throws -> PinyinEngine {
+        let dict = root.appendingPathComponent("build/rime_ice_core.bin")
+        let table = root.appendingPathComponent("Sources/GboardEngine/Resources/pinyin_table.tsv")
+        let english = root.appendingPathComponent("build/english.bin")
+        return try PinyinEngine(dictionaryURL: dict, tableURL: table,
+                                englishURL: FileManager.default.fileExists(atPath: english.path) ? english : nil, config: config)
     }
 
     private func type(_ s: String, _ session: TypingSession) {
@@ -68,6 +77,55 @@ final class TypingSessionTests: XCTestCase {
         type("vu", s)
         XCTAssertTrue(s.candidates(from: 0, limit: 20).map(\.text).contains("猪"))
         s.clear()
+    }
+
+    // MARK: 英文
+
+    /// 中文状态不切换输入法直接打英文：hello、good 排第一，也是拼音的短词（he、ma）仍然中文在前
+    func testEnglishWordsAppearAmongChineseCandidates() throws {
+        let s = try XCTUnwrap(try makeSession(.flypy))
+        XCTAssertTrue(s.engine.englishDictionary != nil, "英文词典没加载")
+        type("hello", s)
+        XCTAssertEqual(s.candidates.first?.text, "hello")
+        XCTAssertEqual(s.select(0), "hello")
+        XCTAssertFalse(s.isComposing)
+        // 选英文词和选中文词走同一条路：整段输入一起上屏
+        type("ok", s)
+        let ok = try XCTUnwrap(s.candidates.firstIndex { $0.text == "ok" })
+        XCTAssertLessThan(ok, 3)
+        XCTAssertEqual(s.select(ok), "ok")
+        // 这些更像拼音：中文在前，英文词也在候选里
+        for (keys, first) in [("he", "和"), ("ma", "吗"), ("fw", "飞")] {
+            type(keys, s)
+            XCTAssertEqual(s.candidates.first?.text, first, keys)
+            // 英文词和原样字母是同一个文字，列表里只留一个（排在英文词该在的位置）
+            let i = s.candidates.firstIndex { $0.text == keys }
+            XCTAssertNotNil(i, "\(keys) 的英文词应在候选里")
+            XCTAssertLessThan(i ?? 999, 40, "\(keys) 的英文词应排在靠前的位置")
+            s.clear()
+        }
+        // 拼音输入不被英文干扰
+        type("nihc", s)
+        XCTAssertEqual(s.candidates.first?.text, "你好")
+        s.clear()
+    }
+
+    /// 英文状态只用英文这一半：打错的词（teh）给出 the，打到一半（hel）给出 help、hello 这样的补全
+    func testEnglishOnlyDecodingCorrectsAndCompletes() throws {
+        guard let engine = try makeSession(.flypy)?.engine else { throw XCTSkip("词典未构建") }
+        func words(_ keys: String) -> [String] { engine.decodeEnglish(keys.map { TypedKey($0) }).map(\.text) }
+        XCTAssertEqual(words("teh").first, "the")
+        XCTAssertTrue(words("helllo").contains("hello"), words("helllo").debugDescription)
+        XCTAssertTrue(words("hel").prefix(6).contains("hello"), words("hel").debugDescription)
+        XCTAssertEqual(words("hello").first, "hello")
+        // 按在键中心时没有邻键信息，不按替换去改；按在 g 和 h 之间才按邻键纠成 hello
+        let g = try XCTUnwrap(engine.layout.first { $0.label == "g" }), h = try XCTUnwrap(engine.layout.first { $0.label == "h" })
+        let between = CGPoint(x: (g.frame.midX + h.frame.midX) / 2, y: g.frame.midY)
+        let sloppy = "gello".map { $0 == "g" ? TypedKey("g", point: between) : TypedKey($0) }
+        XCTAssertEqual(engine.decodeEnglish(sloppy).first?.text, "hello")
+        XCTAssertEqual(engine.decodeEnglish("gello".map { TypedKey($0) }).first?.text, "ello")
+        // 分词符不是字母，不出英文候选
+        XCTAssertTrue(engine.decodeEnglish([TypedKey("'")]).isEmpty)
     }
 
     /// 一个读音的同音字全部列为候选：yi 有上百个，排在最后的生僻字也要能选到

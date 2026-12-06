@@ -11,6 +11,8 @@ import CoreGraphics
 public final class PinyinEngine {
     public private(set) var config: EngineConfig
     public let dictionary: PinyinDictionary
+    /// 英文词频词典；没加载时候选里没有英文词
+    public let englishDictionary: EnglishDictionary?
     private var spatial: SpatialModel
     private var decoder: Decoder
     private let table: PinyinTable
@@ -18,18 +20,23 @@ public final class PinyinEngine {
     /// - Parameters:
     ///   - dictionaryURL: `tools/build_dict.py` 生成的 `.bin`
     ///   - tableURL: 同一次构建生成的 `pinyin_table.tsv`
-    public convenience init(dictionaryURL: URL, tableURL: URL, config: EngineConfig = EngineConfig()) throws {
+    ///   - englishURL: `tools/build_english.py` 生成的 `english.bin`；给了才带英文候选
+    public convenience init(dictionaryURL: URL, tableURL: URL, englishURL: URL? = nil,
+                            config: EngineConfig = EngineConfig()) throws {
         let dictionary = try PinyinDictionary(url: dictionaryURL)
         let table = try PinyinTable(url: tableURL)
-        self.init(dictionary: dictionary, table: table, config: config)
+        self.init(dictionary: dictionary, table: table, englishDictionary: try englishURL.map { try EnglishDictionary(url: $0) },
+                  config: config)
     }
 
-    public init(dictionary: PinyinDictionary, table: PinyinTable, config: EngineConfig = EngineConfig()) {
+    public init(dictionary: PinyinDictionary, table: PinyinTable, englishDictionary: EnglishDictionary? = nil,
+                config: EngineConfig = EngineConfig()) {
         self.config = config
         self.dictionary = dictionary
+        self.englishDictionary = englishDictionary
         self.table = table
         self.spatial = SpatialModel(keys: KeyboardLayout.qwerty(), config: config.spatial)
-        self.decoder = Decoder(dictionary: dictionary, table: table, config: config)
+        self.decoder = Decoder(dictionary: dictionary, table: table, config: config, englishDictionary: englishDictionary)
     }
 
     /// 更新配置。模式与空间参数变化时重建解码器与空间模型。
@@ -39,7 +46,9 @@ public final class PinyinEngine {
         let keys = spatial.keys
         config = newConfig
         if rebuildSpatial { spatial = SpatialModel(keys: keys, config: newConfig.spatial) }
-        if rebuildDecoder { decoder = Decoder(dictionary: dictionary, table: table, config: newConfig) }
+        if rebuildDecoder {
+            decoder = Decoder(dictionary: dictionary, table: table, config: newConfig, englishDictionary: englishDictionary)
+        }
     }
 
     /// 绑定实际键盘布局。必须在 `decode(taps:)` 之前调用一次。
@@ -70,12 +79,23 @@ public final class PinyinEngine {
 
     /// 邻键纠错开关：关掉后每次按键只当作按到的那个键
     public var correction = true {
-        didSet { if correction != oldValue { decoder = Decoder(dictionary: dictionary, table: table, config: config) } }
+        didSet {
+            if correction != oldValue {
+                decoder = Decoder(dictionary: dictionary, table: table, config: config, englishDictionary: englishDictionary)
+            }
+        }
     }
 
     /// 直接用候选键序列解码（`TypingSession` 用，避免重复计算空间模型）
     public func decode(alternatives alts: [[KeyAlternative]], hits: [Character]) -> [Candidate] {
         decoder.decode(alternatives: alts, hits: hits)
+    }
+
+    /// 只出英文候选：键盘切到英文状态时用。`keys` 是到目前为止打的字母（带落点）。
+    public func decodeEnglish(_ keys: [TypedKey]) -> [Candidate] {
+        guard !keys.isEmpty else { return [] }
+        let alts = keys.map { alternatives(for: $0) }
+        return decoder.decodeEnglish(alternatives: alts, hits: keys.map(\.key))
     }
 
     /// 便捷入口：按一串字母解码，落点取各键中心（相当于零误差点击）。

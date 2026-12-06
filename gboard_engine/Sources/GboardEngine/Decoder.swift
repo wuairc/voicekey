@@ -54,6 +54,25 @@ public struct EngineConfig: Equatable, Sendable {
     /// 每个补全节点取几个候选。
     public var maxCompletionsPerNode: Int = 3
 
+    // MARK: 英文（中文状态下混输英文；键盘的英文状态只用这一部分）
+
+    /// 加载了英文词典时，候选里带英文词
+    public var englishEnabled = true
+    /// 每个英文候选的固定代价。英文词频表来自字幕语料，常用短词的比例比在中文对话里高得多，
+    /// 所以再加一道代价。标定结果：`hello`、`good`、`china` 排第一，`ok` 第二；
+    /// 同时也是拼音的短词（`he`、`ma`、`ni`，全拼的 `man`、`she`）仍然中文在前。
+    public var englishCost: Float = 2.0
+    /// 英文补全词（以打的字母开头的更长单词）的额外代价
+    public var englishCompletionCost: Float = 4.0
+    /// 打了至少几个字母才给英文补全词
+    public var englishMinCompletion = 3
+    /// 打了至少几个字母才给英文纠错词
+    public var englishMinCorrection = 3
+    /// 英文纠错：漏打、多打一个字母或相邻两键打反的代价
+    public var englishEditCost: Float = 1.5
+    /// 漏打的键不在邻键范围里（手指完全没碰到那个键）时再加的代价
+    public var englishMissCost: Float = 2.0
+
     public init() {}
 }
 
@@ -159,10 +178,12 @@ final class Decoder {
     private let flypyByInitial: [Character: [Int]]
     private let maxWordDepth = 12
     private static let searchBudget = 400_000
+    private var english: EnglishDecoder?
 
-    init(dictionary: PinyinDictionary, table: PinyinTable, config: EngineConfig) {
+    init(dictionary: PinyinDictionary, table: PinyinTable, config: EngineConfig, englishDictionary: EnglishDictionary? = nil) {
         self.dict = dictionary
         self.config = config
+        english = englishDictionary.map { EnglishDecoder(dictionary: $0, chineseTotal: dictionary.logTotalWeight) }
 
         let rootNode = TrieNode()
         var byInitial: [Character: [Int]] = [:]
@@ -412,8 +433,33 @@ final class Decoder {
             drafts.append(Draft(text: .literal(text: text, pinyin: pinyin), cost: best[n] - wordPenalty, subs: subs, kind: .sentence, covered: n))
         }
 
-        // 5. 排序与字面保护
+        // 5. 英文候选：和中文候选用同一个量纲的代价，一起排序
+        if config.englishEnabled, let english {
+            for d in english.decode(alts: alts, hits: hits, config: config) {
+                drafts.append(Draft(text: .literal(text: d.text, pinyin: d.text), cost: d.cost, subs: d.subs,
+                                    kind: d.kind, covered: n))
+            }
+        }
+
+        // 6. 排序与字面保护
         return rank(drafts, raw: String(hits))
+    }
+
+    /// 只出英文候选（键盘切到英文状态时用）：字面词、纠错词、补全词，按代价排序。
+    /// 补全从 2 个字母起给。不含原样照搬的字母串。
+    func decodeEnglish(alternatives alts: [[KeyAlternative]], hits: [Character]) -> [Candidate] {
+        guard let english else { return [] }
+        let list = english.decode(alts: alts, hits: hits, config: config, minCompletion: 2)
+        return list
+            .sorted {
+                let l = $0.cost + ($0.subs > 0 ? config.dominanceThreshold : 0)
+                let r = $1.cost + ($1.subs > 0 ? config.dominanceThreshold : 0)
+                if l != r { return l < r }
+                return $0.subs < $1.subs
+            }
+            .prefix(12)
+            .map { Candidate(text: $0.text, pinyin: $0.text, cost: $0.cost, substitutions: $0.subs, kind: $0.kind,
+                             covered: hits.count) }
     }
 
     /// 候选排序。规则（对应 GBoard 的「字面候选一等公民 + 纠错优势门槛」）：
