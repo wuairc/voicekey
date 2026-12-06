@@ -350,7 +350,7 @@ struct LiveState: Codable, Equatable {
         var standby: Standby?
 
         /// 兼容旧版本留下的画中画到期时间，升级后也不再因闲置结束
-        var idleExpiry: Double? { expiresAt }
+        var idleExpiry: Double? { standby == .pip ? nil : expiresAt }
 
         /// 键盘点麦克风可直接开始说；否则跳主 App（画中画待机被打断时须回主 App 重开）
         var micReady: Bool { active && !(standby == .pip && interrupted) }
@@ -485,7 +485,7 @@ struct SilenceDetector {
 
 enum Idle {
     /// seconds / pipSeconds = 0 不自动结束；busy（正在说或定稿中）时从现在算起
-    static func expiry(lastActivity: Double, seconds: Double, pipSeconds: Double, standby: Standby, busy: Bool, now: Double) -> Double? {
+    static func expiry(lastActivity: Double, seconds: Double, pipSeconds: Double = 0, standby: Standby, busy: Bool, now: Double) -> Double? {
         let secs = standby == .pip ? pipSeconds : seconds
         guard secs > 0 else { return nil }
         return (busy ? now : lastActivity) + secs

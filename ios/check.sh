@@ -8,6 +8,9 @@ PKEY=IDEPackageSupportDisableManifestSandbox
 defaults write "$DOMAIN" "$PKEY" -bool YES
 trap 'defaults delete "$DOMAIN" "$PKEY"' EXIT
 xcodegen generate --quiet
-xcodebuild -project VoiceKeyIOS.xcodeproj -scheme VoiceKey -destination 'generic/platform=iOS Simulator' \
-    -derivedDataPath build/v2dd CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="-disable-sandbox" build-for-testing 2>&1 \
-    | grep -E "error:|warning:.*(Keyboard|KeyboardV2|Shared|App|Tests)/|BUILD" | sed 's|/Users/ty/code/tool/voicekey/||' | sort -u | head -60
+# VoiceKey  scheme 只带 App 和键盘扩展；两个测试 scheme 要单独编译，不然测试里的 API 改动漏不出来
+for SCHEME in VoiceKey VoiceKeyTests VoiceKeyUITests; do
+    xcodebuild -project VoiceKeyIOS.xcodeproj -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' \
+        -derivedDataPath build/v2dd CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS="-disable-sandbox" build-for-testing 2>&1 \
+        | grep -E "error:|warning:.*(Keyboard|KeyboardV2|Shared|App|Tests|UITests)/|BUILD" | sed 's|/Users/ty/code/tool/voicekey/||' | sort -u | head -60
+done

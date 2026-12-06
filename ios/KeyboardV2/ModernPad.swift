@@ -22,6 +22,8 @@ final class ModernPad: UIView {
         var width = Width.unit
         /// 长按后弹出供滑选的符号（按频率排）；为空表示这个键长按是别的用途
         var strip: [String] = []
+        /// 手指点按时直接执行的动作（数字页的样式切换键用）；为 nil 时按 `key` 报给外面
+        var action: (() -> Void)?
     }
 
     /// 系统键盘的键圆角
@@ -151,6 +153,7 @@ final class ModernPad: UIView {
         case .space:
             b = KeyButton("空格", style: .key)
             b.fontSize = 16
+            b.accessibilityLabel = "空格"
             b.accessibilityIdentifier = "空格"
             space = b
         case .back:
@@ -159,6 +162,7 @@ final class ModernPad: UIView {
         case .enter:
             b = KeyButton("换行", style: .key)
             b.fontSize = 16
+            b.accessibilityLabel = "换行"
             b.accessibilityIdentifier = "换行"
             enter = b
         case .globe:
@@ -185,6 +189,7 @@ final class ModernPad: UIView {
             }
             b = KeyButton(title, style: .key)
             b.fontSize = 16
+            b.accessibilityLabel = title
         }
         // iOS 26 系统键盘：功能键与字母键同为白底、大圆角
         b.layer.cornerRadius = Self.radius
@@ -248,13 +253,14 @@ final class ModernPad: UIView {
         b.accessibilityLabel = numGrid ? "切到单排数字" : "切到九宫格数字"
         b.accessibilityIdentifier = "数字键盘样式"
         b.layer.cornerRadius = Self.radius
-        b.activate = { [weak self] in
+        let toggle = { [weak self] in
             guard let self else { return }
             numGrid.toggle()
             onFeedback?()
             persistNumGrid(numGrid)
         }
-        return Item(key: .page(.num), button: b)
+        b.activate = toggle
+        return Item(key: .page(.num), button: b, action: toggle)
     }
 
     // MARK: 布局
@@ -508,6 +514,11 @@ final class ModernPad: UIView {
         }
         show(t, down: false)
         guard !cancelled else { return }
+        // 有自己动作的键（数字页的样式切换）不走「按 key 报给外面」：外面只认得翻页，再报一次等于没反应
+        if let action = t.item.action {
+            action()
+            return
+        }
         if let p = t.touch?.location(in: self) { onTap?(t.item.key, p) } else { onKey?(t.item.key) }
     }
 

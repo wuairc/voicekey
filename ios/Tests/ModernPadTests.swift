@@ -11,6 +11,8 @@ final class ModernPadTests: XCTestCase {
     private func pad(zh: Bool = true, page: KeyPad.Page = .abc, globe: Bool = false) -> ModernPad {
         let pad = ModernPad(frame: CGRect(x: 0, y: 0, width: 390, height: 216))
         pad.set(KeyPad.Spec(zh: zh, page: page, globe: globe))
+        // 数字页样式是用户设置，测试里固定从单排开始，避免真机上保存的九宫格影响断言
+        if page == .num { pad.numGrid = false }
         pad.layoutIfNeeded()
         return pad
     }
@@ -61,7 +63,7 @@ final class ModernPadTests: XCTestCase {
     func testThirdRowHasSeparatorInChineseAndShiftInEnglish() throws {
         _ = try key(pad(zh: true), "'")
         _ = try key(pad(zh: false), "大写")
-        XCTAssertThrowsError(try key(pad(zh: true), "大写"))
+        XCTAssertNil(pad(zh: true).keys.first { $0.accessibilityLabel == "大写" })
     }
 
     func testNumberAndSymbolPages() throws {
@@ -89,6 +91,7 @@ final class ModernPadTests: XCTestCase {
         let p = pad(page: .num)
         let stripDigit = try key(p, "5").frame.width
         p.numGrid = true
+        p.layoutIfNeeded()
         let one = try key(p, "1"), two = try key(p, "2"), four = try key(p, "4")
         let five = try key(p, "5"), eight = try key(p, "8"), zero = try key(p, "0")
         XCTAssertEqual(one.frame.midY, two.frame.midY, accuracy: 0.5)
@@ -115,6 +118,7 @@ final class ModernPadTests: XCTestCase {
 
         let g = pad(zh: false, page: .num, globe: true)
         g.numGrid = true
+        g.layoutIfNeeded()
         let rowY2 = try key(g, "空格").frame.midY
         let withGlobe = g.keys.filter { abs($0.frame.midY - rowY2) < 1 }.sorted { $0.frame.minX < $1.frame.minX }
             .map { $0.accessibilityLabel ?? "" }
@@ -130,6 +134,7 @@ final class ModernPadTests: XCTestCase {
         p.persistNumGrid = { reported.append($0) }
         _ = try key(p, "#+=")
         try key(p, "切到九宫格数字").activate?()
+        p.layoutIfNeeded()
         XCTAssertEqual(reported, [true])
         XCTAssertTrue(p.grid)
         try key(p, "切到单排数字").activate?()
@@ -149,14 +154,16 @@ final class ModernPadTests: XCTestCase {
         var keys: [KeyPad.Key] = []
         p.persistNumGrid = { reported.append($0) }
         p.onKey = { keys.append($0) }
-        p.onTap = { keys.append($0) }
+        p.onTap = { k, _ in keys.append(k) }
         try key(p, "切到九宫格数字").activate?()
+        p.layoutIfNeeded()
         XCTAssertTrue(p.grid)
         let toggle = try key(p, "切到单排数字")
         let t = Touch(), tr = try tracker(p), event = UIEvent()
         t.point = CGPoint(x: toggle.frame.midX, y: toggle.frame.midY)
         tr.touchesBegan([t], with: event)
         tr.touchesEnded([t], with: event)
+        p.layoutIfNeeded()
         XCTAssertFalse(p.grid, "点了 123 键还在九宫格")
         XCTAssertEqual(reported, [true, false])
         XCTAssertTrue(keys.isEmpty, "切换键不该再作为翻页键上报，实际: \(keys)")
@@ -245,6 +252,7 @@ final class ModernPadTests: XCTestCase {
         let p = pad()
         var received: [String] = []
         p.onKey = { if case .text(let s) = $0 { received.append(s) } }
+        p.onTap = { k, _ in if case .text(let s) = k { received.append(s) } }
         let comma = try key(p, "，")
         let t = Touch(), tr = try tracker(p), event = UIEvent()
         t.point = CGPoint(x: comma.frame.midX, y: comma.frame.midY)
